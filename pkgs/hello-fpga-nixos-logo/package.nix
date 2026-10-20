@@ -56,7 +56,7 @@
   ];
 
   # The check turns the logo by 293/1024 of a turn a frame, and looks at the
-  # first four frames: one in each quarter of the sine table.
+  # first four frames: one in each quarter of a turn.
   angleStep = 293;
   frames = 4;
 

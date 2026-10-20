@@ -16,7 +16,8 @@
 --   * Every frame takes the same number of clocks, which gives the frame
 --     rate.
 --   * LED1 lights between the clear and the first frame, and LED2 stays
---     dark: it toggles only every 64 frames.
+--     dark: stepped through the loop alone, the sequencer toggles it every
+--     64 frames.
 --   * Every frame equals, bit for bit, the renderer's functions applied to
 --     the edge, gradient and column functions evaluated directly at every
 --     pixel: no stepping, rows or pipeline. The rest of the screen stays
@@ -237,12 +238,13 @@ model :: Angle -> Int -> Int -> Word16
 model a = \i j ->
   let at :: (Bounded t, Integral t) => String -> Stepped -> t
       at what f = exact what (valueAt f i j)
-      es = C.map (at "edge") edgeSteps
+      es = C.map (C.map (at "edge")) edgeSteps
       ts = C.map (at "fill") fillSteps
       v = at "column" columnSteps
-   in word (rgb565 (finish (products (segmentOf (pick (insideOf v es) ts)))))
+      found = foldl (\f k -> choose k (insideLambda k v (es C.!! k)) (ts C.!! k) f) Nothing [minBound .. maxBound]
+   in word (finish (products (segmentOf found)))
   where
-    edgeSteps = C.map (rotated a . edgeFunction) edges
+    edgeSteps = C.map (C.map (rotated a)) edges
     fillSteps = C.map (rotated a . fillFunction) fills
     columnSteps = rotated a columnFunction
 
@@ -271,18 +273,22 @@ word :: C.Vec 2 (BitVector 8) -> Word16
 word bytes = fromIntegral (C.pack bytes)
 
 -- | At every angle, the steps are the exactly turned gradient, rounded
--- (half a unit, and a little more for the sine table's own rounding), the
--- start and the step to the next row follow from them, and everything the
--- renderer keeps fits its type in the window and one row past it.
+-- (half a unit, and a little more for the rounding of the sine and
+-- cosine), the start and the step to the next row follow from them, and
+-- everything the renderer keeps fits its type in the window and one row
+-- past it, the steps along a row theirs.
 checkAngles :: [String]
 checkAngles =
   [ problem
   | a <- [minBound .. maxBound :: Angle],
     let radians = 2 * pi * fromIntegral a / fromIntegral (C.natToNum @Angles :: Int) :: Double,
-    (name, function, inRange) <-
-      [("edge " <> show k, edgeFunction e, fits (0 :: EdgeValue)) | (k, e) <- zip [0 :: Int ..] (toList edges)]
-        <> [("fill " <> show k, fillFunction f, fits (0 :: FillValue)) | (k, f) <- zip [0 :: Int ..] (toList fills)]
-        <> [("column", columnFunction, fits (0 :: ColumnValue))],
+    (name, function, inRange, alongInRange) <-
+      [ ("edge " <> show j <> " of lambda " <> show k, e, fits (0 :: EdgeValue), fits (0 :: EdgeStep))
+      | (k, lambda) <- zip [0 :: Int ..] (toList edges),
+        (j, e) <- zip [0 :: Int ..] (toList lambda)
+      ]
+        <> [("fill " <> show k, fillFunction f, fits (0 :: FillValue), fits (0 :: FillStep)) | (k, f) <- zip [0 :: Int ..] (toList fills)]
+        <> [("column", columnFunction, fits (0 :: ColumnValue), fits (0 :: ColumnStep))],
     let f = rotated a function
         gx = fromIntegral (gradientX function) / 2 ^ gradientExtra
         gy = fromIntegral (gradientY function) / 2 ^ gradientExtra
@@ -290,7 +296,7 @@ checkAngles =
         down' = down f
         lastPixel = toInteger (window - 1)
         kept =
-          [toInteger (startValue f), along, toInteger (toNextRow f)]
+          [toInteger (startValue f), toInteger (toNextRow f)]
             <> [valueAt f i j | i <- [0, window - 1], j <- [0, window]],
     problem <-
       [ name <> " at angle " <> show a <> ": " <> what
@@ -298,11 +304,35 @@ checkAngles =
           [ ("step along a row", abs (fromInteger along - (gx * cos radians - gy * sin radians)) > 0.6),
             ("step down a column", abs (fromInteger down' - (gx * sin radians + gy * cos radians)) > 0.6),
             ("start", toInteger (startValue f) /= toInteger (atCentre function) - (lastPixel * (along + down') + 1) `shiftR` 1),
-            ("out of range", not (all inRange kept))
+            ("out of range", not (all inRange kept && alongInRange along))
           ],
         bad
       ]
   ]
+
+-- | LED2 toggles every 64 frames: entering the program's loop step over
+-- and over, the sequencer toggles it after the 64th time and the 128th.
+checkLed2 :: [String]
+checkLed2 =
+  [ "LED2 " <> show (led2 (out s)) <> " after " <> show k <> " frames"
+  | (k, s) <- zip [0 :: Int ..] (take 130 (iterate (enter config prog white loop) initial)),
+    led2 (out s) /= if even (k `div` 64) then 1 else 0
+  ]
+  where
+    config = short 1
+    prog = program config
+    loop = case C.findIndex isLoop prog of
+      Just i -> i
+      Nothing -> error "no Loop in the program"
+    isLoop Loop = True
+    isLoop _ = False
+
+-- | A colour as the panel's RGB 5-6-5, each channel rounded.
+rgb565 :: Word8 -> Word8 -> Word8 -> Word16
+rgb565 r g b = level 31 r `shiftL` 11 .|. level 63 g `shiftL` 5 .|. level 31 b
+  where
+    -- 255 is odd, so c * levels / 255 is never halfway between two levels.
+    level levels c = fromIntegral ((fromIntegral c * levels + 127) `div` 255 :: Int)
 
 -- | The channels of an RGB 5-6-5 word.
 channels :: Word16 -> [Int]
@@ -349,7 +379,7 @@ compareFrame framePath diffPath frame reference = do
       references =
         listArray
           (0, width * height - 1)
-          [word (rgb565 (C.map (\c -> fromIntegral (B.index reference (3 * i + c))) (C.iterateI (+ 1) 0))) | i <- [0 .. width * height - 1]]
+          [rgb565 (B.index reference (3 * i)) (B.index reference (3 * i + 1)) (B.index reference (3 * i + 2)) | i <- [0 .. width * height - 1]]
       ref x y = channels (references ! (y * width + x))
       ours x y = channels (frame ! (y * width + x))
       steps a b = maximum (zipWith (\p q -> abs (p - q)) a b)
@@ -388,8 +418,8 @@ main = do
   unless (ms (resetWait hardware) >= 120) (failWith "Sleep Out within 120 ms of the reset")
   unless (ms (sleepOutWait hardware) >= 120) (failWith "a command within 120 ms of Sleep Out")
 
-  -- The steps at every angle.
-  case checkAngles of
+  -- The steps at every angle, and LED2's period.
+  case checkAngles <> checkLed2 of
     [] -> pure ()
     problems -> failWith (unlines (take 10 problems))
 

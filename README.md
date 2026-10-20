@@ -297,9 +297,15 @@ above it, the SVG's own rule, and takes its colour from the lambda's
 gradient. `flake-geometry.py` derives these functions from the SVG.
 
 Turning the logo turns the gradients of these functions. Before each
-frame, a rotation unit works them out for the new angle, with a sine
-table and four math blocks. The logo turns clockwise by 1/1024 of a turn a
-frame, a whole turn in 12.6 s.
+frame, a rotation unit works them out for the new angle with four math
+blocks; they first give it the angle's sine and cosine, by turning a
+coarse angle's from a small table by the rest. The logo turns clockwise by
+1/1024 of a turn a frame, a whole turn in 12.6 s.
+
+A pixel takes six clocks on the bus, and the renderer handles one lambda
+a clock. Each function's values for the six lambdas sit in a ring that
+turns past a single adder, so eleven adders step all 61 functions. The
+design takes 2,475 of the SmartFusion 2's 12,084 LUTs.
 
 The frame rate comes from the panel's bus:
 
@@ -309,8 +315,8 @@ The frame rate comes from the panel's bus:
 - A pixel takes two bytes, in 16-bit colour.
 - Only the 320 by 320 square that the logo turns in is written again.
 
-A frame takes 614,472 clocks, which gives 81.37 frames a second. LED2
-toggles every 64 frames; timed with the webcam, the kit makes 81.36. The
+A frame takes 614,571 clocks, which gives 81.36 frames a second. LED2
+toggles every 64 frames; timed with the webcam, the kit makes 81.34. The
 panel refreshes itself at 61 Hz. Its tearing-effect signal, which would
 let frames wait for the refresh, isn't connected on the LCD board, so a
 frame can tear. Between two frames the logo's tips move about a pixel,
@@ -326,7 +332,7 @@ Its check `frame` needs no Microchip software:
 - It compares the first four frames, turned by 0°, 103°, 206° and 309°,
   bit for bit with a direct model of the renderer.
 - It compares them with `rsvg-convert`'s renderings of the SVG turned as
-  far: 11 to 20 pixels on edges differ.
+  far: 11 to 21 pixels on edges differ.
 
 ```sh
 nix build .#checks.<system>.hello-fpga-nixos-logo-frame    # frame-N.png, diff-N.png

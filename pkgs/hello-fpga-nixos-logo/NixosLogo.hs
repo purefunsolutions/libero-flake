@@ -5,6 +5,7 @@
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE NumericUnderscores #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE TypeFamilies #-}
@@ -29,6 +30,11 @@
 -- unit works out before each frame. @flake-geometry.py@ turns the official
 -- SVG into the functions (the module @Geometry@).
 --
+-- A pixel takes six clocks on the bus, and the renderer takes one lambda a
+-- clock: the lambdas' values of each function sit in a ring that turns
+-- past a single adder, so eleven adders step the 61 functions: nine for the
+-- edges, one for the gradients and one for the column.
+--
 -- After setting the panel up and clearing it, the design draws frame after
 -- frame into the square the logo turns in, a step of the angle further
 -- each time. LED1 lights when the frames start, and LED2 toggles every 64
@@ -38,16 +44,19 @@
 -- oscillator and resets it at power-up and with SW1.
 module NixosLogo where
 
+import Clash.Explicit.Reset (orReset)
 import Clash.Prelude
+import Data.Maybe (isJust)
 import Geometry
 
 -- | The on-chip 25/50 MHz RC oscillator at 50 MHz. The reset is active
--- low and asynchronous: the power-on reset and SW1.
+-- low: the power-on reset and SW1, synchronized. It is synchronous, so the
+-- renderer can add its clear of the rings to it.
 createDomain
   vSystem
     { vName = "Dom50",
       vPeriod = 20000,
-      vResetKind = Asynchronous,
+      vResetKind = Synchronous,
       vResetPolarity = ActiveLow
     }
 
@@ -177,40 +186,23 @@ program c =
 frameStart :: Index ProgramLength
 frameStart = natToNum @SetupLength
 
--- | Red, green and blue.
-type Colour = Vec 3 (Unsigned 8)
+-- | A colour as the panel's two bytes: RGB 5-6-5.
+type Colour = Vec 2 (BitVector 8)
 
 white :: Colour
-white = repeat 255
-
--- | The panel's two bytes of a colour, RGB 5-6-5, each channel rounded:
--- round(c * levels / 255) is (p + (p >> 8)) >> 8 with p = c * levels + 128.
-rgb565 :: Colour -> Vec 2 (BitVector 8)
-rgb565 colour = hi :> lo :> Nil
-  where
-    (hi, lo) =
-      split
-        ( pack (rounded 31 (colour !! (0 :: Int)) :: Unsigned 5)
-            ++# pack (rounded 63 (colour !! (1 :: Int)) :: Unsigned 6)
-            ++# pack (rounded 31 (colour !! (2 :: Int)) :: Unsigned 5)
-        )
-    rounded :: (KnownNat n) => Unsigned 16 -> Unsigned 8 -> Unsigned n
-    rounded levels c =
-      let p = resize c * levels + 128
-       in resize ((p + shiftR p 8) `shiftR` 8)
+white = repeat maxBound
 
 -- | The sequencer's state. 'out' is the register driving the pins.
 data State = State
   { pc :: Index ProgramLength,
     -- | Clock of the byte being written
     slot :: Index 3,
-    -- | Clocks left of a wait, or advances left of priming the renderer
+    -- | Clocks left of a wait, clocks left of priming the renderer, or
+    -- pixels left of the screen or the window, this one included
     count :: Unsigned 23,
-    -- | Pixels left of the screen or the window, this one included
-    pixelsLeft :: Unsigned 18,
     -- | Byte of the pixel being written
     byteOfPixel :: Index 2,
-    pixel :: Vec 2 (BitVector 8),
+    pixel :: Colour,
     -- | Tells the renderer to move on to the next pixel
     advance :: Bool,
     -- | Starts the rotation unit
@@ -229,7 +221,6 @@ initial =
     { pc = 0,
       slot = 0,
       count = 0,
-      pixelsLeft = 0,
       byteOfPixel = 0,
       pixel = repeat 0,
       advance = False,
@@ -251,7 +242,8 @@ initial =
     }
 
 -- | One clock of the sequencer, given the renderer's colour and whether the
--- rotation unit has just loaded the renderer.
+-- rotation unit has just loaded the renderer. Then it primes the renderer
+-- with Depth advances, eight clocks apart: each takes it six clocks.
 --
 -- A byte takes three clocks, 60 ns: D/CX and the bus change while WR is
 -- high, WR goes low for a clock and rises in the third, when the panel
@@ -268,24 +260,21 @@ step config prog state (colour, loaded) = case prog !! pc s of
   Parameter _ -> byte next
   Clear -> byte (nextPixelByte False white)
   Turn
-    | count s > 1 -> s {count = count s - 1, advance = True}
-    | count s == 1 -> next {advance = True}
-    | loaded -> s {count = natToNum @Depth}
+    | count s > 0 ->
+        (if count s == 1 then next else s {count = count s - 1})
+          { advance = count s .&. 7 == 0
+          }
+    | loaded -> s {count = 8 * natToNum @Depth}
     | otherwise -> s
   Pixels -> byte (nextPixelByte True colour)
-  Loop ->
-    enter
-      prog
-      colour
-      frameStart
-      s
-        { angle = angle s + angleStep config,
-          frames = satSucc SatWrap (frames s),
-          out = (out s) {led2 = if frames s == maxBound then complement (led2 (out s)) else led2 (out s)}
-        }
+  Loop -> next
   where
     s = state {advance = False, turn = False}
-    next = enter prog colour (satSucc SatBound (pc s)) s
+    -- The one step after this one: the frame's first after the loop.
+    next = enter config prog colour target s
+    target = case prog !! pc s of
+      Loop -> frameStart
+      _ -> satSucc SatBound (pc s)
     byte done = case slot s of
       0 -> s {slot = 1, out = (out s) {lcdWrite = 0}}
       1 -> s {slot = 2, out = (out s) {lcdWrite = 1}}
@@ -293,20 +282,25 @@ step config prog state (colour, loaded) = case prog !! pc s of
     nextPixelByte rendered c
       | byteOfPixel s == 0 =
           s {slot = 0, byteOfPixel = 1, out = write 1 (pixel s !! (1 :: Int)) (out s)}
-      | pixelsLeft s > 1 = latch rendered c s {pixelsLeft = pixelsLeft s - 1}
+      | count s > 1 = latch rendered c s {count = count s - 1}
       | otherwise = next
 
 -- | Start step i of the program.
-enter :: Vec ProgramLength Op -> Colour -> Index ProgramLength -> State -> State
-enter prog colour i s = case prog !! i of
+enter :: Config -> Vec ProgramLength Op -> Colour -> Index ProgramLength -> State -> State
+enter config prog colour i s = case prog !! i of
   SetReset b -> s' {out = (out s) {lcdReset = b}}
   Wait n -> s' {count = n}
   Command b -> s' {out = write 0 b (out s)}
   Parameter b -> s' {out = write 1 b (out s)}
-  Clear -> latch False white s' {pixelsLeft = natToNum @(Width * Height)}
+  Clear -> latch False white s' {count = natToNum @(Width * Height)}
   Turn -> s' {turn = True, count = 0, out = (out s) {led1 = 0}}
-  Pixels -> latch True colour s' {pixelsLeft = natToNum @(Window * Window)}
-  Loop -> s'
+  Pixels -> latch True colour s' {count = natToNum @(Window * Window)}
+  Loop ->
+    s'
+      { angle = angle s + angleStep config,
+        frames = satSucc SatWrap (frames s),
+        out = (out s) {led2 = if frames s == maxBound then complement (led2 (out s)) else led2 (out s)}
+      }
   where
     s' = s {pc = i, slot = 0}
 
@@ -317,12 +311,10 @@ latch rendered colour s =
   s
     { slot = 0,
       byteOfPixel = 0,
-      pixel = bytes,
+      pixel = colour,
       advance = rendered,
-      out = write 1 (head bytes) (out s)
+      out = write 1 (head colour) (out s)
     }
-  where
-    bytes = rgb565 colour
 
 write :: Bit -> BitVector 8 -> Lcd -> Lcd
 write dc b o = o {lcdData = dc, lcdBus = b, lcdWrite = 1}
@@ -337,39 +329,51 @@ data Stepped = Stepped
   }
   deriving (Generic, NFDataX, Show)
 
--- | Products of a function's gradient with the cosine and the sine, one
--- math block each, and the function's value at the centre.
+-- | A function's gradient turned, before rounding: two sums of two
+-- products, two math blocks each; and the function's value at the centre.
 data Turning = Turning
-  { xCos :: Signed 36,
-    ySin :: Signed 36,
-    xSin :: Signed 36,
-    yCos :: Signed 36,
+  { alongSum :: Signed 36,
+    downSum :: Signed 36,
     centreValue :: RotationValue
   }
   deriving (Generic, NFDataX)
 
--- | sin(2 pi a / Angles) in 1/65536, from the table of its first quarter.
-sine :: Angle -> Signed 18
-sine a = case a `div` quarter of
-  0 -> quarterSine !! i
-  1 -> quarterSine !! (quarter - i)
-  2 -> negate (quarterSine !! i)
-  _ -> negate (quarterSine !! (quarter - i))
-  where
-    quarter = natToNum @(Angles `Div` 4)
-    i = a `mod` quarter
+-- | An angle's coarse part, of which a whole turn has 2^CoarseBits, and its
+-- fine part.
+type CoarseBits = AngleBits - FineBits
 
-cosine :: Angle -> Signed 18
-cosine a = sine (a + natToNum @(Angles `Div` 4))
+coarseAndFine :: Angle -> (Unsigned CoarseBits, Unsigned FineBits)
+coarseAndFine = bitCoerce
+
+-- | A quarter of a turn of coarse angles.
+quarterTurn :: Unsigned CoarseBits
+quarterTurn = natToNum @((2 ^ CoarseBits) `Div` 4)
+
+-- | The sine and cosine of an angle, in 1/65536: the unit vector of its
+-- coarse part, from a table of a whole turn, turned by its fine part, from
+-- tables of the first fine angles. The rotation unit turns it with the
+-- products it turns the functions with.
+trig :: Angle -> (Signed 18, Signed 18)
+trig a = unitTurned (turning (fineSine !! f, fineCosine !! f) (unit h))
+  where
+    (h, f) = coarseAndFine a
+
+-- | The coarse angle's unit vector, as a function's gradient to turn.
+unit :: Unsigned CoarseBits -> Linear
+unit h = Linear (coarseSine !! (h + quarterTurn)) (coarseSine !! h) 0
+
+-- | The sine and cosine from the products of turning a unit vector.
+unitTurned :: Turning -> (Signed 18, Signed 18)
+unitTurned t = (rounded (downSum t), rounded (alongSum t))
+  where
+    rounded p = truncateB (shiftR (p + bit 15) 16)
 
 -- | Turning a function clockwise on the screen turns its gradient.
 turning :: (Signed 18, Signed 18) -> Linear -> Turning
 turning (s, c) f =
   Turning
-    { xCos = mul (gradientX f) c,
-      ySin = mul (gradientY f) s,
-      xSin = mul (gradientX f) s,
-      yCos = mul (gradientY f) c,
+    { alongSum = mul (gradientX f) c - mul (gradientY f) s,
+      downSum = mul (gradientX f) s + mul (gradientY f) c,
       centreValue = atCentre f
     }
 
@@ -377,107 +381,220 @@ turning (s, c) f =
 -- the window's first pixel from the rounded steps: the stepped values are
 -- then exactly those of the rounded gradient, which turns the function's
 -- zero about the centre. The first pixel is (Window - 1) / 2 pixels left of
--- the centre and as many above it.
+-- the centre and as many above it, so twice the value there is a whole
+-- number, and the value itself rounded down.
 turned :: Turning -> Stepped
 turned t =
   Stepped
-    { startValue = centreValue t - shiftR (lastPixel * (along + down) + 1) 1,
+    { startValue = shiftR (2 * centreValue t - lastPixel * (along + down)) 1,
       alongRow = along,
       toNextRow = down - lastPixel * along
     }
   where
     shift = 16 + gradientExtra
     rounded p = truncateB (shiftR (p + bit (shift - 1)) shift) :: RotationValue
-    along = rounded (xCos t - ySin t)
-    down = rounded (xSin t + yCos t)
+    along = rounded (alongSum t)
+    down = rounded (downSum t)
     lastPixel = natToNum @(Window - 1)
 
 -- | A function as the renderer steps it at an angle.
 rotated :: Angle -> Linear -> Stepped
-rotated a = turned . turning (sine a, cosine a)
+rotated a = turned . turning (trig a)
 
 -- | The edges, the fills and the column, in the order the rotation unit
--- works them out and loads them.
-type FunctionCount = EdgeCount + 7
+-- works them out and loads them: edge j of every lambda, for one edge after
+-- the other, then the fills and the column.
+type FunctionCount = Lambdas * Sides + Lambdas + 1
 
 functions :: Vec FunctionCount Linear
-functions = map edgeFunction edges ++ map fillFunction fills ++ columnFunction :> Nil
+functions = concat (transpose edges) ++ map fillFunction fills ++ columnFunction :> Nil
 
--- | When started, works out every function at the angle, one a clock, and
--- loads them into the renderer in order, the last one with its index.
+-- | A clock of the rotation unit's work.
+data Work
+  = -- | Look up the sine of the coarse angle
+    CoarseSine
+  | -- | Look up its cosine
+    CoarseCosine
+  | -- | Turn their unit vector by the fine angle
+    TurnUnit
+  | -- | Take the sine and cosine of the angle
+    TakeTrig
+  | -- | Turn a function, in the first pass or the second
+    TurnFunction Bool (Index FunctionCount)
+  | -- | Wait while the renderer takes in the first pass, turning its rings
+    -- once: a clock a lambda
+    Pause Phase
+  deriving (Generic, NFDataX, Eq)
+
+-- | What the rotation unit loads into the renderer for a function: in its
+-- first pass the value at the window's first pixel, in its second the
+-- steps.
+data Load = Load
+  { loadIndex :: Index FunctionCount,
+    -- | The second pass
+    loadSteps :: Bool,
+    -- | The value at the first pixel, or the step to the next row
+    loadRow :: RotationValue,
+    loadAlong :: RotationValue
+  }
+  deriving (Generic, NFDataX)
+
+-- | When started, works out the sine and cosine of the angle, then every
+-- function at the angle, one a clock, twice. It loads them into the
+-- renderer in order, each with its index and pass: first their values at
+-- the window's first pixel, then their steps. One set of products does all
+-- the turning.
 rotation ::
   (HiddenClockResetEnable dom) =>
   Signal dom Bool ->
   Signal dom Angle ->
-  Signal dom (Maybe (Index FunctionCount, Stepped))
+  Signal dom (Maybe Load)
 rotation start angle' = result
   where
-    trig = regEn (0, 0) start ((\a -> (sine a, cosine a)) <$> angle')
-    feed = register Nothing (feedNext <$> start <*> feed)
-    feedNext True _ = Just 0
-    feedNext _ (Just i) | i < maxBound = Just (i + 1)
-    feedNext _ _ = Nothing
-    products' = register Nothing ((\sc -> fmap (\i -> (i, turning sc (functions !! i)))) <$> trig <*> feed)
-    result = register Nothing (fmap (fmap turned) <$> products')
+    work = register Nothing (nextWork <$> start <*> work)
+    nextWork True _ = Just CoarseSine
+    nextWork _ (Just CoarseSine) = Just CoarseCosine
+    nextWork _ (Just CoarseCosine) = Just TurnUnit
+    nextWork _ (Just TurnUnit) = Just TakeTrig
+    nextWork _ (Just TakeTrig) = Just (TurnFunction False 0)
+    nextWork _ (Just (TurnFunction steps i))
+      | i < maxBound = Just (TurnFunction steps (i + 1))
+      | not steps = Just (Pause 0)
+    nextWork _ (Just (Pause n))
+      | n < maxBound = Just (Pause (n + 1))
+      | otherwise = Just (TurnFunction True 0)
+    nextWork _ _ = Nothing
+    (coarse, fine) = unbundle (coarseAndFine <$> angle')
+    -- The coarse angle's sine and cosine, from one table.
+    coarseValue = (\h w -> coarseSine !! (if w == Just CoarseCosine then h + quarterTurn else h)) <$> coarse <*> work
+    hSin = regEn 0 ((== Just CoarseSine) <$> work) coarseValue
+    hCos = regEn 0 ((== Just CoarseCosine) <$> work) coarseValue
+    trig' = regEn (0, 0) ((== Just TakeTrig) <$> work) (unitTurned <$> products')
+    products' = register (turning (0, 0) (unit 0)) (turnInput <$> work <*> hCos <*> hSin <*> fine <*> trig')
+    turnInput w hc hs f sc = case w of
+      Just TurnUnit -> turning (fineSine !! f, fineCosine !! f) (Linear hc hs 0)
+      Just (TurnFunction _ i) -> turning sc (functions !! i)
+      _ -> turning sc (functions !! (0 :: Int))
+    turnedIndex = register Nothing (index <$> work)
+    index (Just (TurnFunction steps i)) = Just (steps, i)
+    index _ = Nothing
+    result = register Nothing (fmap . load <$> products' <*> turnedIndex)
+    load p (steps, i) =
+      let f = turned p
+       in Load i steps (if steps then toNextRow f else startValue f) (alongRow f)
 
--- | The renderer's pipeline stages after the stepped functions; the
--- sequencer primes it with as many advances at the start of each frame.
+-- | The lambda the renderer is at, in the six clocks of a pixel.
+type Phase = Index Lambdas
+
+-- | The renderer's stages after its rings: the pixel's lambda, picked in
+-- the six clocks an advance starts, then its segment, the products and the
+-- colour, which move on at advances. The sequencer primes them with as
+-- many advances at the start of each frame.
 type Depth = 4
 
--- | The colour of the pixel the renderer is at, Depth pixels behind the
--- stepped functions. Loading them puts them at the window's first pixel;
--- the stages move on only at advances.
+-- | The colour of the pixel the renderer is at, Depth pixels behind its
+-- rings. At an advance, the rings turn for six clocks, a lambda a clock:
+-- each lambda's functions reach the heads of the rings, where the renderer
+-- tests whether the pixel is in the lambda, and move on to the next pixel.
+--
+-- Loading puts the rings at the window's first pixel. A start clears
+-- their values, and the rotation unit's first pass puts the values at the
+-- first pixel in place of the steps to the next row. Turning the rings once
+-- as at the end of a row adds them to the cleared values, and the second
+-- pass loads the steps. So the adders take in the values too.
 renderer ::
-  (HiddenClockResetEnable dom) =>
-  Signal dom (Maybe (Index FunctionCount, Stepped)) ->
+  forall dom.
+  (HiddenClockResetEnable dom, HasSynchronousReset dom) =>
+  Signal dom Bool ->
+  Signal dom (Maybe Load) ->
   Signal dom Bool ->
   Signal dom Colour
-renderer load advance' = colour
+renderer clear load advance' = colour
   where
-    x = register (0 :: Index Window) (column <$> load <*> advance' <*> x)
+    phase = mux (advance' .||. transferStart) (pure (Just 0)) (register Nothing (nextPhase <$> phase))
+    nextPhase (Just k) | k < maxBound = Just (k + 1)
+    nextPhase _ = Nothing
+    ringsTurn = isJust <$> phase
+    lastPhase = (== Just maxBound) <$> phase
+    -- The turn after the first pass.
+    transferStart = register False (lastStart <$> load)
+    lastStart (Just l) = not (loadSteps l) && loadIndex l == maxBound
+    lastStart _ = False
+    transferring = transferStart .||. inTransfer
+    inTransfer = register False (transferring .&&. (not <$> lastPhase))
+    atEnd = endOfRow .||. transferring
+    -- The column of the pixel the rings are at.
+    x = register (0 :: Index Window) (column <$> load <*> lastPhase <*> x)
     column (Just _) _ _ = 0
     column _ True x' = satSucc SatWrap x'
     column _ _ x' = x'
     endOfRow = (== maxBound) <$> x
-    lastEdge = natToNum @(EdgeCount - 1)
-    lastFill = natToNum @(EdgeCount + 5)
-    edgeValues = stepped (loadOf 0 lastEdge <$> load) advance' endOfRow
-    fillValues = stepped (loadOf (lastEdge + 1) lastFill <$> load) advance' endOfRow
-    columnValue = only <$> stepped (loadOf maxBound maxBound <$> load) advance' endOfRow
-    only :: Vec 1 ColumnValue -> ColumnValue
-    only = head
-    picked = regEn Nothing advance' (pick <$> (insideOf <$> columnValue <*> edgeValues) <*> fillValues)
-    segment = regEn Nothing advance' (segmentOf <$> picked)
+    lambdas = natToNum @Lambdas
+    edgeRings :: Vec Sides (Signal dom (Ring Lambdas EdgeValue EdgeStep))
+    edgeRings =
+      map
+        (\j -> ring clear (loadOf (lambdas * fromIntegral j) (lambdas * fromIntegral j + lambdas - 1) <$> load) ringsTurn atEnd)
+        indicesI
+    fillRing :: Signal dom (Ring Lambdas FillValue FillStep)
+    fillRing = ring clear (loadOf (lambdas * natToNum @Sides) (maxBound - 1) <$> load) ringsTurn atEnd
+    -- The logo's column moves on to the next pixel at the last lambda.
+    columnRing :: Signal dom (Ring 1 ColumnValue ColumnStep)
+    columnRing = ring clear (loadOf maxBound maxBound <$> load) lastPhase atEnd
+    heads = bundle (map (fmap (head . ringValues)) edgeRings)
+    found =
+      register Nothing
+        $ (\k v es t f -> maybe f (\k' -> choose k' (insideLambda k' v es) t f) k)
+        <$> phase
+        <*> (head . ringValues <$> columnRing)
+        <*> heads
+        <*> (head . ringValues <$> fillRing)
+        <*> found
+    segment = regEn Nothing advance' (segmentOf <$> found)
     product' = regEn Nothing advance' (products <$> segment)
     colour = regEn white advance' (finish <$> product')
 
 -- | The loads of functions lo to hi.
-loadOf ::
-  Index FunctionCount ->
-  Index FunctionCount ->
-  Maybe (Index FunctionCount, Stepped) ->
-  Maybe Stepped
-loadOf lo hi (Just (i, f)) | lo <= i && i <= hi = Just f
+loadOf :: Index FunctionCount -> Index FunctionCount -> Maybe Load -> Maybe Load
+loadOf lo hi (Just l) | lo <= loadIndex l && loadIndex l <= hi = Just l
 loadOf _ _ _ = Nothing
 
--- | Linear functions of the pixel position. Loads shift in at the end; at
--- every advance, each adds its step along the row or, at the end of a row,
--- its step to the start of the next.
-stepped ::
-  (HiddenClockResetEnable dom, KnownNat n, KnownNat w) =>
-  Signal dom (Maybe Stepped) ->
+-- | One function's values for n lambdas, with their steps along a row and
+-- to the next row.
+data Ring n v s = Ring
+  { ringValues :: Vec n v,
+    ringAlongs :: Vec n s,
+    ringRows :: Vec n v
+  }
+  deriving (Generic, NFDataX)
+
+-- | A ring of values of a linear function of the pixel position. Loads
+-- shift steps in at the end; clearing zeroes the values. Turning moves the
+-- head to the end, stepped along the row or, at the end of a row, to the
+-- start of the next: so there is one adder, at the end, and the steps
+-- choose between loading and turning there too.
+ring ::
+  (HiddenClockResetEnable dom, HasSynchronousReset dom, KnownNat n, KnownNat v, KnownNat s) =>
+  Signal dom Bool ->
+  Signal dom (Maybe Load) ->
   Signal dom Bool ->
   Signal dom Bool ->
-  Signal dom (Vec n (Signed w))
-stepped load advance' endOfRow = values
+  Signal dom (Ring (n + 1) (Signed v) (Signed s))
+ring clear load turns endOfRow = Ring <$> values <*> alongs <*> rows
   where
-    alongs = register (repeat 0) (shiftIn alongRow <$> load <*> alongs)
-    rows = register (repeat 0) (shiftIn toNextRow <$> load <*> rows)
-    values = register (repeat 0) (next <$> load <*> advance' <*> endOfRow <*> values <*> alongs <*> rows)
-    shiftIn field l vs = maybe vs (\f -> evaluated (vs <<+ resize (field f))) l
-    next (Just f) _ _ vs _ _ = evaluated (vs <<+ resize (startValue f))
-    next _ True atEnd vs as rs = evaluated (zipWith3 (\v a r -> v + if atEnd then r else a) vs as rs)
-    next _ _ _ vs _ _ = vs
+    values =
+      withReset (orReset hasReset (unsafeFromActiveHigh clear))
+        $ register (repeat 0) (nextValues <$> load <*> turns <*> endOfRow <*> values <*> alongs <*> rows)
+    nextValues Nothing True atEnd vs as rs =
+      evaluated (vs <<+ (head vs + if atEnd then head rs else resize (head as)))
+    nextValues _ _ _ vs _ _ = vs
+    alongs = register (repeat 0) (nextAlongs <$> load <*> turns <*> alongs)
+    nextAlongs (Just l) _ as | loadSteps l = evaluated (as <<+ resize (loadAlong l))
+    nextAlongs Nothing True as = as <<+ head as
+    nextAlongs _ _ as = as
+    rows = register (repeat 0) (nextRows <$> load <*> turns <*> rows)
+    nextRows (Just l) _ rs = evaluated (rs <<+ resize (loadRow l))
+    nextRows Nothing True rs = rs <<+ head rs
+    nextRows _ _ rs = rs
 
 -- | A register evaluates a vector but not its elements; evaluating them
 -- too keeps the simulation from piling up sums nobody looked at. In
@@ -485,48 +602,61 @@ stepped load advance' endOfRow = values
 evaluated :: Vec n a -> Vec n a
 evaluated vs = foldr seq vs vs
 
--- | The lambdas a pixel is in, from its column in the logo's frame and its
--- edge functions: those with an odd number of edges crossing its column
--- above it. The ends of the edges are compared with the column once each,
--- so the two edges of an end agree on which side the pixel is.
-insideOf :: ColumnValue -> Vec EdgeCount EdgeValue -> Vec 6 Bool
-insideOf v values = map inLambda indicesI
+-- | Whether a pixel is in lambda k, from its column in the logo's frame and
+-- the lambda's edge functions: when an odd number of its edges cross the
+-- column above the pixel. Each end is compared with the column once, so the
+-- two edges of an end agree on which side of it the pixel is.
+insideLambda :: Phase -> ColumnValue -> Vec Sides EdgeValue -> Bool
+insideLambda k v values = foldr xor False (zipWith3 crosses rightOf (rotateLeftS rightOf d1) values)
   where
-    rightOf = map (\c -> shiftR v columnShift >= c) endColumns
-    counts = zipWith3 (\e r value -> r /= rightOf !! nextEnd e && value >= 0) edges rightOf values
-    inLambda k = foldr xor False (zipWith (\e c -> lambda e == k && c) edges counts)
+    rightOf = map (\c -> shiftR v columnShift >= c) (endColumns !! k)
+    crosses r r' value = r /= r' && value >= 0
 
--- | The lambda a pixel is in, the last in SVG order as the SVG paints
--- them, and its gradient parameter clamped to [0, 1].
-pick :: Vec 6 Bool -> Vec 6 FillValue -> Maybe (Index 6, FillValue)
-pick inside ts = foldl choose Nothing (zip3 indicesI inside ts)
-  where
-    choose found (k, isIn, t) = if isIn then Just (k, max 0 (min 65536 t)) else found
+-- | Lambda k's turn at a pixel: the pixel is in the last lambda it is
+-- inside, the last in SVG order as the SVG paints them, with that lambda's
+-- gradient parameter clamped to [0, 1]. Lambda 0 starts afresh.
+choose :: Phase -> Bool -> FillValue -> Maybe (Phase, FillValue) -> Maybe (Phase, FillValue)
+choose k isIn t found
+  | isIn = Just (k, max 0 (min 65536 t))
+  | k == 0 = Nothing
+  | otherwise = found
 
 -- | The gradient segment and the distance into it.
-segmentOf :: Maybe (Index 6, FillValue) -> Maybe (Index 6, Index 2, Signed 18)
+segmentOf :: Maybe (Phase, FillValue) -> Maybe (Phase, Index 2, Signed 18)
 segmentOf = fmap $ \(k, t) ->
   let ss = segments (fills !! k)
       i = if t >= from (ss !! (1 :: Index 2)) then 1 else 0
    in (k, i, resize (t - from (ss !! i)))
 
--- | The segment's base colour and the products of its slopes with the
--- distance, one math block each.
-products :: Maybe (Index 6, Index 2, Signed 18) -> Maybe (Colour, Vec 3 (Signed 36))
+-- | The products of the segment's slopes with the distance, plus its
+-- bases: one math block a channel.
+products :: Maybe (Phase, Index 2, Signed 18) -> Maybe (Vec 3 (Signed 36))
 products = fmap $ \(k, i, d) ->
   let s = segments (fills !! k) !! i
-   in (base s, map (mul d) (slope s))
+   in zipWith (\b m -> mul d m + b) (base s) (slope s)
 
-finish :: Maybe (Colour, Vec 3 (Signed 36)) -> Colour
+-- | The colour from the products: each channel clamped to its levels.
+finish :: Maybe (Vec 3 (Signed 36)) -> Colour
 finish Nothing = white
-finish (Just (bases, ps)) = zipWith channel bases ps
+finish (Just ps) = hi :> lo :> Nil
   where
-    channel b p =
-      let v = fromIntegral b + shiftR (p + bit (slopeShift - 1)) slopeShift :: Signed 36
-       in if v < 0 then 0 else if v > 255 then 255 else fromIntegral v
+    (hi, lo) =
+      split
+        ( pack (level (ps !! (0 :: Int)) :: Unsigned 5)
+            ++# pack (level (ps !! (1 :: Int)) :: Unsigned 6)
+            ++# pack (level (ps !! (2 :: Int)) :: Unsigned 5)
+        )
+
+level :: forall n. (KnownNat n) => Signed 36 -> Unsigned n
+level p
+  | c < 0 = 0
+  | c > fromIntegral (maxBound :: Unsigned n) = maxBound
+  | otherwise = fromIntegral c
+  where
+    c = shiftR p colourShift
 
 -- | The sequencer, the rotation unit and the renderer.
-core :: (HiddenClockResetEnable dom) => Config -> Signal dom Lcd
+core :: (HiddenClockResetEnable dom, HasSynchronousReset dom) => Config -> Signal dom Lcd
 core config = lcd
   where
     (lcd, advance', turn', angle') =
@@ -538,8 +668,8 @@ core config = lcd
             (bundle (colour, loaded))
         )
     load = rotation turn' angle'
-    loaded = (== Just maxBound) . fmap fst <$> load
-    colour = renderer load advance'
+    loaded = maybe False (\l -> loadSteps l && loadIndex l == maxBound) <$> load
+    colour = renderer turn' load advance'
 
 topEntity :: Clock Dom50 -> Reset Dom50 -> Signal Dom50 Lcd
 topEntity clk rst = withClockResetEnable clk (resetSynchronizer clk rst) enableGen (core hardware)

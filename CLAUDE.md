@@ -231,6 +231,15 @@ nix flake check --all-systems --no-update-lock-file &&
   `libboost_chrono` Microchip doesn't ship; nothing seems to load them.
 - Libero runs headless in batch mode (`libero SCRIPT:x.tcl`), without a
   display or `QT_QPA_PLATFORM`.
+- Each MACC Libero uses reserves 36 LUTs and 36 flip-flops of interface
+  logic, which its resource report counts with the fabric's.
+- Clash inlines a design into one module, so Synplify's per-module report
+  (`reports/*_fpga_mapper_hier_area_report.xml`) shows only the top.
+  `{-# NOINLINE f #-}` on functions makes Clash emit them as modules, and
+  the report then breaks the LUTs down by function.
+- Libero 2026.1's `g4probe` once crashed (an uncaught `DebugFileStatus`,
+  core dumped) while generating a design's programming data; running the
+  same design again passed.
 - Its default tool profiles name Synplify Pro, QuestaSim and Identify by
   their bare executable names (`synplify_pro`, `vsim`,
   `identify_debugger`); `Designer/data/install.def` leaves their
@@ -384,18 +393,24 @@ and 8):
   it. Synplify and Yosys know SYSRESET and CLKINT; declare neither.
 - `hello-fpga-nixos-logo` turns the NixOS rainbow snowflake on the LCD,
   318x276 pixels on white, clockwise about the screen's centre, 1/1024 of a
-  turn a frame, 81.37 frames a second (81.36 timed on the kit by LED2).
-  The SVG (nixos-artwork's `nix-snowflake-rainbow.svg`, CC BY 4.0) is
-  fetched at build time; the repository holds no artwork.
+  turn a frame, 81.36 frames a second (81.34 timed on the kit by LED2,
+  over 114 toggles). The SVG (nixos-artwork's
+  `nix-snowflake-rainbow.svg`, CC BY 4.0) is fetched at build time; the
+  repository holds no artwork.
   - `flake-geometry.py` turns it into `Geometry.hs`. The page is 318 at
     (81, 1): the snowflake reaches 159.27 px from (240, 160), within the
     320x320 window (columns 80..399) at every angle. Every function is a
     gradient at angle 0 in 18 bits (1/16 of its unit: one MACC operand) and
     its value at the centre, which turning doesn't change: the 54 edges and
     the logo's column v in 1/4096 pixel, each lambda's gradient parameter in
-    1/65536, with two segments and per-channel slopes (shift 24). The sine
-    table is a quarter wave of 1024 angles. The widths are computed over
-    every angle with the hardware's arithmetic: Signed 22, 19 and 22.
+    1/65536. Its two segments' bases and slopes are in RGB565 levels
+    (shift 26); the bases keep 1/256 of a level and the slopes lose 4 bits,
+    so the bits they drop are constant and cost no logic. The widths are
+    computed over every angle with the hardware's arithmetic: Signed 22, 19
+    and 22 for the values, 14, 11 and 14 for the steps along a row.
+  - The lambdas are not exact turned copies of each other (vertices up to
+    0.38 px off, two kinds of gradients), so every lambda keeps its own
+    functions.
   - Inside test: even-odd along a ray that is vertical in the logo's
     frame. An edge counts when E >= 0 (the pixel is below it) and v lies
     between the columns of its ends, in 1/16 pixel: one comparison per end,
@@ -404,45 +419,65 @@ and 8):
     away from the edges at some angles: as many as four edges of a lambda
     are within 0.2° of horizontal. Every edge is at least 29.4° from
     vertical (the generator checks 20°).
-  - Before each frame, the rotation unit works out one function a clock:
-    four products with the sine and cosine (Q1.16), the steps rounded, and
-    from the rounded steps the value at the window's first pixel and the
-    step to the next row (319 = (Window - 1)), so the stepped values are
-    exactly those of the rounded gradient and its rounding turns the lines
-    about the centre. The results shift into the renderer, one chain per
-    width.
-  - The renderer steps each function by one addition per pixel. Its four
-    stages (lambda, segment, products, colour) move only at advances, and
-    four advances prime them at the start of each frame: a pixel takes 6
-    clocks, and a free-running pipeline would deliver a colour a clock
-    late. The last lambda wins (none overlap); the colour is
-    base + (d * slope) >> 24 in three MACCs, rounded to RGB565.
-  - A register evaluates a `Vec` only to its outer constructor. `stepped`
+  - Before each frame, the rotation unit turns the coarse angle's unit
+    vector (a 64-entry table of a whole turn) by the fine angle (16-entry
+    tables) with the same four products, two MACC pairs, that then turn the
+    functions, one a clock. It rounds the steps, and from the rounded steps
+    takes the value at the window's first pixel,
+    (2 * centre - 319 * (along + down)) >> 1, and the step to the next row,
+    down - 319 * along: the stepped values are exactly those of the rounded
+    gradient, and its rounding turns the lines about the centre. Its sine
+    and cosine are within 1.5 LSB of 1/65536 (a full table: 0.5), and the
+    steps within 0.6 of the exact turn; the two 257-entry quarter-wave
+    tables this replaced, one for the sine and one for the cosine, took
+    about 400 LUTs each.
+  - A pixel takes 6 clocks, and the renderer one lambda a clock: each
+    function's six lambdas sit in a ring (nine of edges, one of gradient
+    parameters, and the column, a ring of one) that turns past one adder.
+    So 11 adders step the 61 functions, and the inside test, the choice and
+    the clamp exist once. An advance starts six clocks of turning, in
+    which the first stage after the rings picks the pixel's lambda; the
+    other three (segment, products, colour) move only at advances. The
+    sequencer primes the four with four advances, 8 clocks apart. The last
+    lambda wins (none overlap); the colour is
+    (d * slope + base) >> 26, three MACCs, already in RGB565 levels.
+  - The rotation unit runs twice. When it starts, the rings' values are
+    cleared with the design's reset, which is synchronous (`orReset` needs
+    that). Its first pass puts the values at the first pixel in the rings'
+    row steps, one turn as at the end of a row adds them to the cleared
+    values, and the second pass loads the steps: so the adders take the
+    values in, with no multiplexer in front of every value. Libero on
+    variants of the design: without the clear, 2436 LUTs (the clear costs
+    39); with an asynchronous reset instead and the clear in the values'
+    next state, 2571, and 2555 without the clear.
+  - A register evaluates a `Vec` only to its outer constructor. `ring`
     evaluates the elements too (`foldr seq`); otherwise the simulation
     keeps hundreds of MB of unevaluated sums.
   - The sequencer writes 3 clocks per byte, D/RS changing only while WR
     is high: WR low 20 ns, setup 40 ns, hold 20 ns, a 60 ns cycle, all in
     spec with the oscillator 1 % fast (2 clocks would be 39.6 ns). It waits
     10, 150 and 150 ms, clears the screen before Display On, sets the
-    window once, then loops: rotation unit, RAMWR, 102,400 pixels, 614,472
+    window once, then loops: rotation unit, RAMWR, 102,400 pixels, 614,571
     clocks a frame. LED1 lights at the first frame, LED2 toggles every 64
     frames, and SW1 starts again.
-  - Libero: 5654 LUTs (47 %), 4440 flip-flops, 15 MACCs (Synplify puts
-    the multiplications by 319 in MACCs too), 9.1 ns of setup slack at
-    50 MHz, three and a half minutes. Yosys, which maps no MACCs, needs
-    about 15,900 LUT and carry cells (CFG and ARI1).
-- Its check `frame` (`FrameTest.hs`, plain GHC, about 40 s) simulates the
-  core with short waits and an angle step of 293/1024, and models the
+  - Libero: 2475 LUTs (20 %), 4133 flip-flops, 9 MACCs (Synplify puts the
+    multiplications by 319 in MACCs too), 10.4 ns of setup slack at 50 MHz,
+    about four minutes. The parallel renderer this replaced, with 61 adders
+    and 54 comparators, took 5654 LUTs. Yosys, which maps no MACCs, needs
+    about 9,700 LUT and carry cells (CFG and ARI1).
+- Its check `frame` (`FrameTest.hs`, plain GHC, about a minute) simulates
+  the core with short waits and an angle step of 293/1024, and models the
   panel's memory from the bus. It checks:
   - the timing with the oscillator 1 % fast, the command list and the
     pixels each RAMWR takes;
   - that every frame takes as many clocks (it prints the frame rate);
   - that LED1 lights between the clear and the first frame and stays lit,
-    and that LED2 stays dark over the four frames;
+    that LED2 stays dark over the four frames, and, stepping the sequencer
+    through the loop alone, that LED2 toggles every 64 frames;
   - the clear, and four frames (0, 293, 586 and 879/1024 of a turn, one in
-    each quarter of the sine table), bit for bit against the renderer's
-    functions applied to directly evaluated functions, with the rest of the
-    screen white;
+    each quarter of a turn), bit for bit against the renderer's functions
+    applied to directly evaluated functions, with the rest of the screen
+    white;
   - at all 1024 angles, the rotation unit's arithmetic against the exactly
     turned gradients, and that every value fits its type in the window and
     one row past it;
@@ -450,7 +485,7 @@ and 8):
     the paths' inline styles) of the SVG turned as far
     (`flake-geometry.py --rotate`), in the same place, compared as RGB565
     codes within one step: at most 48 pixels a frame may differ, all on
-    edges (11, 20, 16 and 15 with librsvg 2.62).
+    edges (11, 21, 16 and 15 with librsvg 2.62).
 
 ## Conventions
 

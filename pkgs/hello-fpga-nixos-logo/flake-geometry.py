@@ -20,9 +20,10 @@ evaluates them at pixel centres. They are:
   line, oriented so that E >= 0 below the edge in the logo's own frame;
 - the logo's own column, v in 1/4096 pixel, 0 at the centre;
 - the gradient parameter t of each lambda in 1/65536, which the renderer
-  clamps to [0, 1]. Each of its two segments has a start and, per channel,
-  a base colour and a slope: colour = base + (d*slope + 2^(n-1)) >> n with
-  d = t - start and n the slope shift.
+  clamps to [0, 1]. Each of its two segments has a start and, per channel
+  of the panel's RGB 5-6-5, a base and a slope in the channel's levels:
+  level = (d*slope + base) >> n with d = t - start and n the colour shift.
+  The base includes half a level, which rounds the level.
 
 A pixel counts an edge when the edge crosses the logo's column through the
 pixel above it: E >= 0, and v between the columns of the edge's ends, which
@@ -49,10 +50,15 @@ XLINK = "{http://www.w3.org/1999/xlink}href"
 EDGE_ONE = 1 << 12  # edge functions and the column: 1/4096 pixel
 FILL_ONE = 1 << 16  # gradient parameter: 1/65536
 SLOPE_BITS = 18  # signed slopes, one SmartFusion 2 math block operand
+PRODUCT_BITS = 36  # signed products of two operands
+LEVELS = (31, 63, 31)  # the panel's RGB 5-6-5
+BASE_BITS = 8  # fraction bits of a level the colours' bases keep
+SLOPE_SPARE = 4  # low bits of the colours' slopes rounded off
 GRADIENT_BITS = 18  # signed gradients, one math block operand too
 GRADIENT_EXTRA = 4  # fraction bits of the gradients beyond their unit
 SINE_ONE = 1 << 16  # sines and cosines: 1/65536
 ANGLES = 1024  # angles in a turn
+FINE_BITS = 4  # the fine part of an angle: its last 4 bits
 COLUMN_SHIFT = 8  # the edges' ends are in 1/16 pixel: v >> 8
 RAY_CLEARANCE = 20  # degrees between the vertical ray and every edge
 
@@ -397,70 +403,110 @@ def fill_function(g1, g2, stops):
     return (gradient((vx / norm, vy / norm), FILL_ONE), at_centre), segments
 
 
-def slope_shift(segment_pairs):
-    """The largest shift whose slopes all fit SLOPE_BITS signed bits."""
-    ratios = [
-        abs(delta) / length
-        for segments in segment_pairs
-        for _, length, _, deltas in segments
-        for delta in deltas
+def scaled_segment(segment, shift):
+    """A segment in the panel's levels: per channel, the base with half a
+    level for rounding, and the slope, both shifted left by shift. The
+    bases keep 1/256 of a level and the slopes lose their last bits, which
+    changes no colour by more than 1/100 of a level and leaves the bits it
+    drops constant: they cost no logic."""
+    start, length, base, deltas = segment
+    bases = [
+        (round(b * levels / 255 * (1 << BASE_BITS)) << (shift - BASE_BITS))
+        + (1 << (shift - 1))
+        for b, levels in zip(base, LEVELS)
     ]
-    limit = (1 << (SLOPE_BITS - 1)) - 1
-    shift = 0
-    while shift < 32 and all(round(r * (1 << (shift + 1))) <= limit for r in ratios):
+    slopes = [
+        round(delta * levels / 255 * (1 << (shift - SLOPE_SPARE)) / length)
+        << SLOPE_SPARE
+        for delta, levels in zip(deltas, LEVELS)
+    ]
+    return start, bases, slopes
+
+
+def segment_fits(segment, shift):
+    """Whether the segment, scaled by shift, fits the math blocks: its
+    slopes an operand, its colours a product. d runs from 0 to the
+    segment's length: t is clamped to [0, 1]."""
+    _, length, _, _ = segment
+    _, bases, slopes = scaled_segment(segment, shift)
+    colours = [b + d * m for b, m in zip(bases, slopes) for d in (0, length)]
+    return signed_bits(slopes) <= SLOPE_BITS and signed_bits(colours) <= PRODUCT_BITS
+
+
+def colour_shift(segments):
+    """The largest shift at which every segment fits the math blocks. The
+    smallest is BASE_BITS, which the bases' fractions take."""
+    shift = BASE_BITS
+    check(all(segment_fits(s, shift) for s in segments), "a slope is too steep")
+    while all(segment_fits(s, shift + 1) for s in segments):
         shift += 1
     return shift
 
 
-def sine_table():
-    """A quarter of a sine wave, in 1/65536."""
-    return [
-        round(SINE_ONE * math.sin(2 * math.pi * i / ANGLES))
-        for i in range(ANGLES // 4 + 1)
-    ]
+def trig_tables():
+    """The sines of the coarse angles, a whole turn of them, and the cosines
+    and sines of the fine ones, in 1/65536."""
+    coarse = ANGLES >> FINE_BITS
+    fine = 1 << FINE_BITS
+
+    def unit(f, i, n):
+        return round(SINE_ONE * f(2 * math.pi * i / n))
+
+    return (
+        [unit(math.sin, h, coarse) for h in range(coarse)],
+        [unit(math.cos, f, ANGLES) for f in range(fine)],
+        [unit(math.sin, f, ANGLES) for f in range(fine)],
+    )
 
 
-def sine(table, angle):
-    """The renderer's sine of angle/ANGLES of a turn."""
-    quarter = ANGLES // 4
-    i = angle % quarter
-    return [table[i], table[quarter - i], -table[i], -table[quarter - i]][
-        angle // quarter % 4
-    ]
+def trig(tables, angle):
+    """The renderer's sine and cosine of angle/ANGLES of a turn: the coarse
+    angle's unit vector turned by the fine angle, with the same integer
+    arithmetic as `trig` in NixosLogo.hs."""
+    coarse_sine, fine_cosine, fine_sine = tables
+    h, f = angle >> FINE_BITS, angle & ((1 << FINE_BITS) - 1)
+    hs, hc = coarse_sine[h], coarse_sine[(h + len(coarse_sine) // 4) % len(coarse_sine)]
+    fc, fs = fine_cosine[f], fine_sine[f]
+    shift = SINE_ONE.bit_length() - 1
+    half = 1 << (shift - 1)
+    return (hc * fs + hs * fc + half) >> shift, (hc * fc - hs * fs + half) >> shift
 
 
-def rotated(table, angle, function, last):
+def rotated(tables, angle, function, last):
     """What the renderer makes of a function at an angle, with the same
     integer arithmetic as `rotated` in NixosLogo.hs: its steps along a row
     and down a column of the window, its value at the window's first pixel,
-    its step from the end of a row to the start of the next, and twice its
-    change from the centre to the first pixel, plus one, which the
-    rotation unit holds too."""
+    its step from the end of a row to the start of the next, and the other
+    values the rotation unit holds: twice the value at the centre, and that
+    less twice the change from the first pixel to the centre."""
     (gx, gy), at_centre = function
-    s = sine(table, angle)
-    c = sine(table, (angle + ANGLES // 4) % ANGLES)
+    s, c = trig(tables, angle)
     shift = SINE_ONE.bit_length() - 1 + GRADIENT_EXTRA
     half = 1 << (shift - 1)
     along = (gx * c - gy * s + half) >> shift
     down = (gx * s + gy * c + half) >> shift
-    offset = last * (along + down) + 1
-    return along, down, at_centre - (offset >> 1), down - last * along, offset
+    twice = 2 * at_centre - last * (along + down)
+    return along, down, twice >> 1, down - last * along, [2 * at_centre, twice]
 
 
-def widths(table, functions, size, constants=()):
+def widths(tables, functions, size, constants=()):
     """Bits of the values the renderer keeps of these functions at every
     angle, in the window and one row past it (its pipeline looks ahead),
-    and of the constants it compares them with; and bits of the rotation
-    unit's results."""
+    with their steps to the next row and the constants it compares them
+    with; bits of their steps along a row; and bits of the rotation unit's
+    results."""
     last = size - 1
-    kept, results = list(constants), []
+    kept, alongs, results = list(constants), [], []
     for angle in range(ANGLES):
         for function in functions:
-            along, down, start, row_step, offset = rotated(table, angle, function, last)
+            along, down, start, row_step, others = rotated(
+                tables, angle, function, last
+            )
             kept += [start + i * along + j * down for i in (0, last) for j in (0, size)]
-            kept += [along, row_step]
-            results += [along, down, start, row_step, offset, function[1]]
-    return signed_bits(kept), signed_bits(results)
+            kept.append(row_step)
+            alongs.append(along)
+            results += [along, down, start, row_step, function[1], *others]
+    return signed_bits(kept), signed_bits(alongs), signed_bits(results)
 
 
 def haskell_int(value):
@@ -497,13 +543,19 @@ def placement(svg, width, height, left, top, size):
 
 
 def compute(svg_path, width, height, left, top, size):
-    """The lambdas, their edges and fills, the columns of the edges' ends,
-    the column function, the sine table, the slope shift and the widths."""
+    """The lambdas; per lambda, its edges, the columns of their ends and its
+    fill; the column function, the sine and cosine tables, the colour shift
+    and the widths."""
     svg = Svg(svg_path)
     to_screen, centre = placement(svg, width, height, left, top, size)
     lambdas = svg.lambdas(to_screen)
     check(len(lambdas) == 6, f"expected six lambdas, found {len(lambdas)}")
     check_shapes(lambdas)
+    sides = len(lambdas[0][1])
+    check(
+        all(len(polygon) == sides for _, polygon, _, _, _ in lambdas),
+        "the lambdas have different numbers of edges",
+    )
     radius = max(
         math.dist(centre, p) for _, polygon, _, _, _ in lambdas for p in polygon
     )
@@ -516,42 +568,42 @@ def compute(svg_path, width, height, left, top, size):
         return (p[0] - centre[0], p[1] - centre[1])
 
     edges, columns, fills = [], [], []
-    for k, (_, polygon, g1, g2, stops) in enumerate(lambdas):
+    for _, polygon, g1, g2, stops in lambdas:
         points = [relative(p) for p in polygon]
-        first = len(edges)
-        for i, (p, q) in enumerate(edges_of(points)):
-            edges.append((k, first + (i + 1) % len(points), edge_function(p, q)))
-            columns.append(round(p[0] * (EDGE_ONE >> COLUMN_SHIFT)))
+        edges.append([edge_function(p, q) for p, q in edges_of(points)])
+        columns.append([round(p[0] * (EDGE_ONE >> COLUMN_SHIFT)) for p in points])
         fills.append(fill_function(relative(g1), relative(g2), stops))
     column = (gradient((1, 0), EDGE_ONE), 0)
 
-    table = sine_table()
-    shift = slope_shift([segments for _, segments in fills])
-    edge_bits, edge_results = widths(table, [f for _, _, f in edges], height)
+    tables = trig_tables()
+    shift = colour_shift([s for _, segments in fills for s in segments])
+    edge_widths = widths(tables, [f for lambda_ in edges for f in lambda_], height)
     # The renderer clamps t to [0, FILL_ONE] and compares it with the
     # segments' starts.
     starts = [start for _, segments in fills for start, _, _, _ in segments]
-    fill_bits, fill_results = widths(
-        table, [f for f, _ in fills], height, constants=[FILL_ONE, *starts]
+    fill_widths = widths(
+        tables, [f for f, _ in fills], height, constants=[FILL_ONE, *starts]
     )
-    column_bits, column_results = widths(table, [column], height)
+    column_widths = widths(tables, [column], height)
     check(
-        signed_bits(columns) <= column_bits - COLUMN_SHIFT,
+        signed_bits([c for lambda_ in columns for c in lambda_])
+        <= column_widths[0] - COLUMN_SHIFT,
         "the edges' ends are off the screen",
     )
     rotation_bits = max(
-        edge_results, fill_results, column_results, edge_bits, fill_bits, column_bits
+        w for ws in (edge_widths, fill_widths, column_widths) for w in ws
     )
     return (
         lambdas,
         radius,
+        sides,
         edges,
         columns,
         column,
         fills,
-        table,
+        tables,
         shift,
-        (edge_bits, fill_bits, column_bits, rotation_bits),
+        (edge_widths, fill_widths, column_widths, rotation_bits),
     )
 
 
@@ -559,30 +611,35 @@ def generate(svg_path, width, height, left, top, size):
     (
         lambdas,
         radius,
+        sides,
         edges,
         columns,
         column,
         fills,
-        table,
+        (coarse_sine, fine_cosine, fine_sine),
         shift,
-        (edge_bits, fill_bits, column_bits, rotation_bits),
+        (edge_widths, fill_widths, column_widths, rotation_bits),
     ) = compute(svg_path, width, height, left, top, size)
 
     def linear(function):
         (gx, gy), at_centre = function
         return f"Linear {haskell_int(gx)} {haskell_int(gy)} {haskell_int(at_centre)}"
 
-    def segment(o, length, base, deltas):
-        slopes = [round(delta * (1 << shift) / length) for delta in deltas]
-        check(signed_bits(slopes) <= SLOPE_BITS, "slope too large")
+    def segment(s):
+        start, bases, slopes = scaled_segment(s, shift)
         return (
-            f"Segment {o} ({' :> '.join(map(str, base))} :> Nil)"
+            f"Segment {start} ({' :> '.join(map(haskell_int, bases))} :> Nil)"
             f" ({' :> '.join(map(haskell_int, slopes))} :> Nil)"
         )
 
-    edge_lines = [f"Edge {k} {next_} ({linear(f)})" for k, next_, f in edges]
+    edge_lines = [
+        "(" + " :> ".join(linear(f) for f in lambda_) + " :> Nil)" for lambda_ in edges
+    ]
+    column_lines = [
+        "(" + " :> ".join(map(haskell_int, lambda_)) + " :> Nil)" for lambda_ in columns
+    ]
     fill_lines = [
-        f"Fill ({linear(f)}) ({' :> '.join(segment(*s) for s in segments)} :> Nil)"
+        f"Fill ({linear(f)}) ({' :> '.join(segment(s) for s in segments)} :> Nil)"
         for f, segments in fills
     ]
     with open(svg_path, "rb") as f:
@@ -612,23 +669,35 @@ type Window = {height}
 type WindowLeft = {(width - height) // 2}
 
 -- | Wide enough for every value of the functions in the window, and one row
--- past it, at every angle.
-type EdgeValue = Signed {edge_bits}
+-- past it, and for their steps to the next row, at every angle; and for
+-- their steps along a row.
+type EdgeValue = Signed {edge_widths[0]}
 
-type FillValue = Signed {fill_bits}
+type EdgeStep = Signed {edge_widths[1]}
 
-type ColumnValue = Signed {column_bits}
+type FillValue = Signed {fill_widths[0]}
+
+type FillStep = Signed {fill_widths[1]}
+
+type ColumnValue = Signed {column_widths[0]}
+
+type ColumnStep = Signed {column_widths[1]}
 
 -- | Wide enough for the rotation unit's results.
 type RotationValue = Signed {rotation_bits}
 
--- | The edges of all six lambdas.
-type EdgeCount = {len(edges)}
+type Lambdas = {len(lambdas)}
 
--- | Angles in a turn.
+-- | The edges of each lambda.
+type Sides = {sides}
+
+-- | Bits of an angle, angles in a turn, and bits of an angle's fine part,
+-- its lowest.
 type AngleBits = {ANGLES.bit_length() - 1}
 
 type Angles = {ANGLES}
+
+type FineBits = {FINE_BITS}
 
 -- | A linear function of the pixel position, at angle 0: its gradient, in
 -- 1/2^gradientExtra of its unit per pixel, and its value at the centre of the
@@ -642,21 +711,13 @@ data Linear = Linear
 gradientExtra :: Int
 gradientExtra = {GRADIENT_EXTRA}
 
--- | An edge of lambda 'lambda', from its end of the same index in
--- 'endColumns' to the end 'nextEnd'. Its function E, in 1/4096 pixel, is
--- E >= 0 below the edge in the logo's frame.
-data Edge = Edge
-  {{ lambda :: Index 6,
-    nextEnd :: Index EdgeCount,
-    edgeFunction :: Linear
-  }}
-
--- | A gradient segment from t = 'from' (1/65536) on: per channel,
--- colour = base + (d * slope + 2^(slopeShift - 1)) >> slopeShift with
--- d = t - from.
+-- | A gradient segment from t = 'from' (1/65536) on: per channel of the
+-- panel's RGB 5-6-5, the colour is (d * slope + base) >> colourShift with
+-- d = t - from, clamped to the channel's levels. The base includes half a
+-- level, which rounds the colour.
 data Segment = Segment
   {{ from :: FillValue,
-    base :: Vec 3 (Unsigned 8),
+    base :: Vec 3 (Signed {PRODUCT_BITS}),
     slope :: Vec 3 (Signed {SLOPE_BITS})
   }}
 
@@ -667,10 +728,13 @@ data Fill = Fill
     segments :: Vec 2 Segment
   }}
 
-slopeShift :: Int
-slopeShift = {shift}
+colourShift :: Int
+colourShift = {shift}
 
-edges :: Vec EdgeCount Edge
+-- | The edges of each lambda, in order around it: edge j runs from end j to
+-- end j + 1. Their functions E, in 1/4096 pixel, are E >= 0 below the edge
+-- in the logo's frame.
+edges :: Vec Lambdas (Vec Sides Linear)
 edges ={haskell_vec(edge_lines, 2)}
 
 -- | The logo's own column v, in 1/4096 pixel, 0 at the centre.
@@ -682,15 +746,22 @@ columnFunction = {linear(column)}
 columnShift :: Int
 columnShift = {COLUMN_SHIFT}
 
-endColumns :: Vec EdgeCount ColumnValue
-endColumns ={haskell_numbers(columns, 2)}
+endColumns :: Vec Lambdas (Vec Sides ColumnValue)
+endColumns ={haskell_vec(column_lines, 2)}
 
-fills :: Vec {len(fills)} Fill
+fills :: Vec Lambdas Fill
 fills ={haskell_vec(fill_lines, 2)}
 
--- | sin(2 pi i / Angles) in 1/65536, for the first quarter of a turn.
-quarterSine :: Vec {len(table)} (Signed 18)
-quarterSine ={haskell_numbers(table, 2)}
+-- | The sines of the coarse angles, a whole turn of them, in 1/65536.
+coarseSine :: Vec {len(coarse_sine)} (Signed 18)
+coarseSine ={haskell_numbers(coarse_sine, 2)}
+
+-- | The cosines and sines of the fine angles, in 1/65536.
+fineCosine :: Vec {len(fine_cosine)} (Signed 18)
+fineCosine ={haskell_numbers(fine_cosine, 2)}
+
+fineSine :: Vec {len(fine_sine)} (Signed 18)
+fineSine ={haskell_numbers(fine_sine, 2)}
 """
 
 
