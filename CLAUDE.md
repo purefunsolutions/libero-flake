@@ -252,7 +252,12 @@ nix flake check --all-systems --no-update-lock-file &&
   the environment.
 - On distributions the launch script doesn't know, it adds the bundled
   RHEL `libstdc++` (`Designer/lib64/rhel`) to the library path and prints
-  an unsupported-OS warning.
+  an unsupported-OS warning. It reads `/etc/issue` and
+  `/etc/redhat-release` without checking that they exist; the FHS
+  environment has empty ones. Without them `cat` complained on stderr, and
+  Tcl's `exec` takes any stderr output for a failure: the simulation of a
+  design with an MSS stopped at its do file's `exec bfmtovec`. Empty, they
+  change none of the script's decisions.
 - `nixos-modules/libero.nix`: `programs.libero` installs the package and
   sets `LM_LICENSE_FILE`, `SNPSLMD_LICENSE_FILE`,
   `SYNPLCTYD_LICENSE_FILE` and the simulators' `SALT_LICENSE_SERVER` as
