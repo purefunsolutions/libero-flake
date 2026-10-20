@@ -449,6 +449,25 @@ at 1.5 V. LD4 and LD5 belong to the PIC32.
   with ModelSim (27 min with a VCD of its own signals, 24 GB). Clash's
   `$finish(0)` prints nothing. Before synthesis only: Synplify keeps the
   core as a module but renames its ports (`counter_i`, `clk`, `SW1_c`).
+- `hello-fpga-mss`: the MSS through `mss`, with the Cortex-M3 held in
+  reset (M3_RESET_N tied low: the synthesized netlist has the MSS's
+  `FAB_M3_RESET_N` at GND). `FCCC_C0`'s GL0, 50 MHz from the on-chip
+  oscillator, is the MSS's CLK_BASE (FIC_0 at the same rate) and the
+  fabric's clock. A Clash AHB-Lite master (`HelloMss.hs`) on FIC_0 reads
+  the eNVM client `data`, 256 words at 0x60000100, over and over, and
+  checks each pass: `envm-data.py` writes seeded pseudo-random words and
+  their hash as the last one. `package.nix` gives the Clash module the
+  client's size and address (`Client`). Libero: 136 LUTs, 74 flip-flops,
+  14.9 ns of setup slack at 50 MHz (from the MSS's FIC_0 to the master),
+  four and a half minutes. Verified on the kit: LED1 lights, LED2 blinks
+  and LED3 stays dark.
+- Its testbench `chip` (`hello_mss_tb.v`, the ports only): LED1 lights at
+  46,700 ns before synthesis and after it (QuestaSim 45 and 54 s), and
+  stays lit for 200 us more, LED3 dark. Routed, LED1 lights at
+  46,710.2 ns, but Microchip's models of the CCC's unused configuration
+  interface and of the MSS's unused I2C_1 and SPI_1 inputs report 21
+  setup and hold violations in the first 0.41 ns, which the runner counts
+  as a failure.
 
 ### LCD
 

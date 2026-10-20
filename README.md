@@ -298,6 +298,14 @@ module has other ports. `hello-fpga-blinky-pll`'s testbench is the same
 at 400 MHz, until cycle 2^28: five and a half minutes with QuestaSim,
 three with ModelSim.
 
+`hello-fpga-mss` uses the SmartFusion 2's MSS, the example of `mss`. A
+Clash AHB-Lite master in the fabric reads 256 words that the programming
+file writes into the eNVM, through the MSS's FIC_0, over and over, while
+the Cortex-M3 is held in reset. The last word is a hash of the others:
+LED1 lights once a pass checks out, LED3 if one doesn't, and LED2 blinks.
+Its testbench `chip` sees LED1 light after 46.7 us, before synthesis and
+after it.
+
 ```sh
 nix build .#hello-fpga-blinky    # Clash -> Verilog -> Libero bundle
 nix build .#checks.<system>.hello-fpga-blinky-yosys    # LUT and FF usage
