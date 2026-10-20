@@ -367,47 +367,90 @@ and 8):
   A write cycle takes at least 40 ns, WR's pulses 15 ns, data setup and
   hold 10 ns. RESX goes low for at least 10 us, then 5 ms pass before any
   command and 120 ms before Sleep Out and after it. COLMOD 0x66: 18 bits
-  per pixel as three bytes, the colour on D7..D2. MADCTL 0x28 (row/column
-  exchange, BGR) is upright landscape on the kit; the demos' 0x68 and
-  0xA8 mirror it. The panel's own defaults need no power, VCOM or gamma
-  settings.
+  per pixel as three bytes, the colour on D7..D2; COLMOD 0x55: RGB565 as
+  two bytes, R4..R0 G5..G3 then G2..G0 B4..B0 (Figure 110, whose caption's
+  "6-5-6" is a typo). MADCTL 0x28 (row/column exchange, BGR) is upright
+  landscape on the kit, at either depth; the demos' 0x68 and 0xA8 mirror
+  it. RAMWR starts at the window's first pixel every time. The panel's own
+  defaults need no power, VCOM or gamma settings. FRMCTR1 (B1h) lists
+  refresh rates up to 91.15 Hz (0xD0); on the kit that showed vertical
+  bands, which the default 60.76 Hz doesn't.
+- The LCD board's connector (FH12A-50S) has no TE pin: frames can't wait
+  for the panel's refresh.
 - SmartFusion 2 flip-flops have no power-up value, so a design with state
   needs `SYSRESET`'s `POWER_ON_RESET_N`. DEVRST_N (M11, sheet 6: 10k
   pull-up, 1 uF) is a dedicated pad, in the PDC only as
   `set_io DEVRST_N -pinname M11 -DIRECTION INPUT`, the way Libero writes
   it. Synplify and Yosys know SYSRESET and CLKINT; declare neither.
-- `hello-fpga-nixos-logo` draws the NixOS rainbow snowflake on the LCD,
-  350x304 pixels centred on white. The SVG (nixos-artwork's
-  `nix-snowflake-rainbow.svg`, CC BY 4.0) is fetched at build time; the
-  repository holds no artwork.
-  - `flake-geometry.py` turns it into `Geometry.hs`. Each of the 38 edges
-    that cross a pixel row (of 54) is E = A*x + B*y + C in 1/4096 pixel
-    at pixel centres, with its row span. Each is anchored at the edge's
-    midpoint: anchored at pixel (0, 0), near-horizontal edges crossed rows
-    up to 2.6 px off. Each lambda has a gradient parameter in 1/65536,
-    and two segments with per-channel slopes (shift 24). The widths are
-    computed: Signed 22 and Signed 19.
-  - The renderer steps each function by one addition per pixel, exactly.
-    It uses the even-odd rule, and the last lambda wins (none overlap).
-    Five pipeline registers follow; the colour is base + (d * slope) >> 24
-    in three MACCs.
+- `hello-fpga-nixos-logo` turns the NixOS rainbow snowflake on the LCD,
+  318x276 pixels on white, clockwise about the screen's centre, 1/1024 of a
+  turn a frame, 81.37 frames a second (81.36 timed on the kit by LED2).
+  The SVG (nixos-artwork's `nix-snowflake-rainbow.svg`, CC BY 4.0) is
+  fetched at build time; the repository holds no artwork.
+  - `flake-geometry.py` turns it into `Geometry.hs`. The page is 318 at
+    (81, 1): the snowflake reaches 159.27 px from (240, 160), within the
+    320x320 window (columns 80..399) at every angle. Every function is a
+    gradient at angle 0 in 18 bits (1/16 of its unit: one MACC operand) and
+    its value at the centre, which turning doesn't change: the 54 edges and
+    the logo's column v in 1/4096 pixel, each lambda's gradient parameter in
+    1/65536, with two segments and per-channel slopes (shift 24). The sine
+    table is a quarter wave of 1024 angles. The widths are computed over
+    every angle with the hardware's arithmetic: Signed 22, 19 and 22.
+  - Inside test: even-odd along a ray that is vertical in the logo's
+    frame. An edge counts when E >= 0 (the pixel is below it) and v lies
+    between the columns of its ends, in 1/16 pixel: one comparison per end,
+    XORed per edge, so the two edges of an end agree. With a horizontal
+    ray, as in the static version, the rounding left up to 14 stray pixels
+    away from the edges at some angles: as many as four edges of a lambda
+    are within 0.2° of horizontal. Every edge is at least 29.4° from
+    vertical (the generator checks 20°).
+  - Before each frame, the rotation unit works out one function a clock:
+    four products with the sine and cosine (Q1.16), the steps rounded, and
+    from the rounded steps the value at the window's first pixel and the
+    step to the next row (319 = (Window - 1)), so the stepped values are
+    exactly those of the rounded gradient and its rounding turns the lines
+    about the centre. The results shift into the renderer, one chain per
+    width.
+  - The renderer steps each function by one addition per pixel. Its four
+    stages (lambda, segment, products, colour) move only at advances, and
+    four advances prime them at the start of each frame: a pixel takes 6
+    clocks, and a free-running pipeline would deliver a colour a clock
+    late. The last lambda wins (none overlap); the colour is
+    base + (d * slope) >> 24 in three MACCs, rounded to RGB565.
   - A register evaluates a `Vec` only to its outer constructor. `stepped`
     evaluates the elements too (`foldr seq`); otherwise the simulation
     keeps hundreds of MB of unevaluated sums.
-  - The sequencer writes 4 clocks per byte, D/RS changing only while WR
-    is high (tast 20 ns, tdst 60 ns, tdht 20 ns). It waits 10, 150 and
-    150 ms (the oscillator's 1 %), writes the frame before Display On, and
-    lights LED1 when done. SW1 draws it again.
-  - Libero: 1761 LUTs, 1250 flip-flops, 3 MACCs, 14.6 ns of setup slack
-    at 50 MHz, two minutes.
-- Its check `frame` (`FrameTest.hs`, plain GHC, about 20 s) simulates the
-  core with short waits and decodes the bus. It checks:
-  - the timing with the oscillator 1 % fast, and the command list;
-  - the frame, bit for bit, against the renderer's functions applied to
-    directly evaluated edge and gradient functions;
+  - The sequencer writes 3 clocks per byte, D/RS changing only while WR
+    is high: WR low 20 ns, setup 40 ns, hold 20 ns, a 60 ns cycle, all in
+    spec with the oscillator 1 % fast (2 clocks would be 39.6 ns). It waits
+    10, 150 and 150 ms, clears the screen before Display On, sets the
+    window once, then loops: rotation unit, RAMWR, 102,400 pixels, 614,472
+    clocks a frame. LED1 lights at the first frame, LED2 toggles every 64
+    frames, and SW1 starts again.
+  - Libero: 5654 LUTs (47 %), 4440 flip-flops, 15 MACCs (Synplify puts
+    the multiplications by 319 in MACCs too), 9.1 ns of setup slack at
+    50 MHz, three and a half minutes. Yosys, which maps no MACCs, needs
+    about 15,900 LUT and carry cells (CFG and ARI1).
+- Its check `frame` (`FrameTest.hs`, plain GHC, about 40 s) simulates the
+  core with short waits and an angle step of 293/1024, and models the
+  panel's memory from the bus. It checks:
+  - the timing with the oscillator 1 % fast, the command list and the
+    pixels each RAMWR takes;
+  - that every frame takes as many clocks (it prints the frame rate);
+  - that LED1 lights between the clear and the first frame and stays lit,
+    and that LED2 stays dark over the four frames;
+  - the clear, and four frames (0, 293, 586 and 879/1024 of a turn, one in
+    each quarter of the sine table), bit for bit against the renderer's
+    functions applied to directly evaluated functions, with the rest of the
+    screen white;
+  - at all 1024 angles, the rotation unit's arithmetic against the exactly
+    turned gradients, and that every value fits its type in the window and
+    one row past it;
   - against `rsvg-convert --stylesheet` (crispEdges, `!important` against
-    the paths' inline styles) of the same SVG in the same place: at most
-    32 pixels may differ, all on edges (8 with librsvg 2.62).
+    the paths' inline styles) of the SVG turned as far
+    (`flake-geometry.py --rotate`), in the same place, compared as RGB565
+    codes within one step: at most 48 pixels a frame may differ, all on
+    edges (11, 20, 16 and 15 with librsvg 2.62).
 
 ## Conventions
 

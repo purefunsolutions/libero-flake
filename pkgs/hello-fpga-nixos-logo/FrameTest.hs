@@ -3,56 +3,82 @@
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE NumericUnderscores #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
 
 -- | The check of hello-fpga-nixos-logo that needs no Microchip software:
--- the core, simulated clock by clock with short waits, writes a frame to
--- an LCD that only exists here, made of what it puts on the bus.
+-- the core, simulated clock by clock with short waits and a large angle
+-- step, writes frames into an ILI9488 that only exists here, made of what
+-- it puts on the bus.
 --
 --   * The bus follows the ILI9488's DBI Type B write timing, even with the
 --     oscillator 1 % fast, and the commands are the expected ones.
---   * The frame equals, bit for bit, the renderer's functions applied to
---     the edge and gradient functions evaluated directly at every pixel:
---     no stepping, rows or pipeline.
---   * As the panel shows it, the frame matches rsvg-convert's rendering of
---     the SVG, except for a few pixels on the edges, which the two sample
---     differently.
+--   * Every frame takes the same number of clocks, which gives the frame
+--     rate.
+--   * LED1 lights between the clear and the first frame, and LED2 stays
+--     dark: it toggles only every 64 frames.
+--   * Every frame equals, bit for bit, the renderer's functions applied to
+--     the edge, gradient and column functions evaluated directly at every
+--     pixel: no stepping, rows or pipeline. The rest of the screen stays
+--     white.
+--   * At every angle, the rotation unit's arithmetic gives the exactly
+--     turned gradients, rounded, and the renderer's values fit their types
+--     in the whole window.
+--   * As the panel shows them, the frames match rsvg-convert's renderings of
+--     the SVG turned by the same angles, except for a few pixels on the
+--     edges, which the two sample differently.
 --
--- Usage: frame-test REFERENCE.ppm FRAME.ppm DIFF.ppm. It writes the frame
--- as the panel shows it, and the frame with the pixels that differ from the
--- reference in magenta.
+-- Usage: frame-test STEP OUTPUT REFERENCE.ppm... The core turns the logo by
+-- STEP/1024 of a turn a frame; there is one reference for each frame to
+-- check. It writes each frame as the panel shows it, OUTPUT/frame-N.ppm,
+-- and with the pixels that differ from the reference in magenta,
+-- OUTPUT/diff-N.ppm.
 module Main (main) where
 
-import Clash.Prelude (Bit, sampleN, toList)
+import Clash.Prelude (Bit, BitVector, sampleN, toList)
 import qualified Clash.Prelude as C
-import Control.Monad (unless, when)
-import Data.Bits (shiftL, shiftR, (.|.))
+import Control.Monad (forM, unless, when)
+import Data.Array.IO (IOUArray, newArray, writeArray)
+import Data.Array.MArray (freeze)
+import Data.Array.Unboxed (UArray, listArray, (!))
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
-import Data.Word (Word8)
+import Data.List (intercalate)
+import Data.Word (Word16, Word8)
 import Geometry
 import NixosLogo
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
 import System.IO (hPutStrLn, stderr)
+import Text.Printf (printf)
 
--- | Short waits, all different, so that the checks can tell them apart.
-short :: Timing
-short = Timing {resetPulse = 3, resetWait = 5, sleepOutWait = 7}
+-- | Short waits, all different, so that the checks can tell them apart,
+-- and the given angle step.
+short :: Angle -> Config
+short step' = Config {resetPulse = 3, resetWait = 5, sleepOutWait = 7, angleStep = step'}
 
 -- | The longest a clock cycle may be shorter than 20 ns: the on-chip
 -- oscillator is about 1 % accurate.
 nsPerCycle :: Double
 nsPerCycle = 19.8
 
--- | More than the frame takes: 12 clocks per pixel.
-cycleLimit :: Int
-cycleLimit = 2_000_000
-
--- | The pixels that may differ from rsvg-convert's rendering, all of them
--- on edges: 8 with librsvg 2.62.
+-- | The pixels of a frame that may differ from rsvg-convert's rendering,
+-- all of them on edges. Against an exact rendering, at most 41 do at any
+-- angle.
 edgeBudget :: Int
-edgeBudget = 32
+edgeBudget = 48
+
+-- | Clocks a frame may take besides its pixels: the rotation unit, priming
+-- the renderer, Memory Write and the loop.
+frameOverhead :: Int
+frameOverhead = 200
+
+width, height, window, windowLeft :: Int
+width = C.natToNum @Width
+height = C.natToNum @Height
+window = C.natToNum @Window
+windowLeft = C.natToNum @WindowLeft
 
 -- | A byte the panel took, on the rising edge of WR.
 data Write = Write
@@ -68,14 +94,19 @@ data Bus = Bus
     busFall :: !Int,
     busRise :: !Int,
     busResetHigh :: !(Maybe Int),
-    busWrites :: ![Write],
-    busErrors :: ![String],
-    busDone :: !Bool
+    busFirstFall :: !(Maybe Int),
+    -- | The rise of Sleep Out, and the fall of the write after it
+    busSleepOut :: !(Maybe Int),
+    busAfterSleepOut :: !(Maybe Int),
+    -- | When LED1 and LED2 changed, and to what, in reverse
+    busLed1 :: ![(Int, Bit)],
+    busLed2 :: ![(Int, Bit)],
+    busErrors :: ![String]
   }
 
 -- | Follow the bus one clock, checking it against the ILI9488's timing.
-watch :: Bus -> Lcd -> Bus
-watch bus lcd = bus' {busCycle = n + 1, busPrevious = lcd}
+watch :: Bus -> Lcd -> (Bus, Maybe Write)
+watch bus lcd = (bus' {busCycle = n + 1, busPrevious = lcd}, written)
   where
     n = busCycle bus
     prev = busPrevious bus
@@ -93,6 +124,10 @@ watch bus lcd = bus' {busCycle = n + 1, busPrevious = lcd}
         <> ["write cycle under 40 ns" | rises && ns (n - busRise bus) < 40]
         <> ["write with CS high" | rises && lcdSelect lcd == 1]
         <> ["write during reset" | rises && lcdReset lcd == 0]
+    written
+      | rises = Just (Write (busFall bus) n (lcdData lcd) (fromIntegral (lcdBus lcd)))
+      | otherwise = Nothing
+    isSleepOut = maybe False (\w -> (writeData w, writeByte w) == (0, 0x11)) written
     bus' =
       bus
         { busFall = if falls then n else busFall bus,
@@ -100,61 +135,185 @@ watch bus lcd = bus' {busCycle = n + 1, busPrevious = lcd}
           busResetHigh = case busResetHigh bus of
             Nothing | lcdReset lcd == 1 -> Just n
             r -> r,
-          busWrites =
-            if rises
-              then Write (busFall bus) n (lcdData lcd) (fromIntegral (lcdBus lcd)) : busWrites bus
-              else busWrites bus,
-          busErrors = map (("cycle " <> show n <> ": ") <>) errors <> busErrors bus,
-          busDone = lcdWrite lcd == 1 && led1 lcd == 0
+          busFirstFall = case (busFirstFall bus, written) of
+            (Nothing, Just w) -> Just (writeFall w)
+            (f, _) -> f,
+          busSleepOut = if isSleepOut then Just n else busSleepOut bus,
+          busAfterSleepOut = case (busSleepOut bus, busAfterSleepOut bus, written) of
+            (Just _, Nothing, Just w) -> Just (writeFall w)
+            (_, a, _) -> a,
+          busLed1 = [(n, led1 lcd) | led1 lcd /= led1 prev] <> busLed1 bus,
+          busLed2 = [(n, led2 lcd) | led2 lcd /= led2 prev] <> busLed2 bus,
+          busErrors = map (("cycle " <> show n <> ": ") <>) errors <> busErrors bus
         }
 
--- | Commands and parameters before and after the pixels, as (D/CX, byte).
-expected :: ([(Bit, Word8)], [(Bit, Word8)])
-expected =
-  ( [ (0, 0x36),
-      (1, 0x28),
-      (0, 0x3A),
-      (1, 0x66),
-      (0, 0x11),
-      (0, 0x2A),
-      (1, 0x00),
-      (1, 0x00),
-      (1, 0x01),
-      (1, 0xDF),
-      (0, 0x2B),
-      (1, 0x00),
-      (1, 0x00),
-      (1, 0x01),
-      (1, 0x3F),
-      (0, 0x2C)
-    ],
-    [(0, 0x29)]
-  )
+-- | The panel: the command it is taking, its window and where the next
+-- pixel goes. Its memory is a separate array of RGB 5-6-5 words.
+data Panel = Panel
+  { panelCommand :: !(Maybe Word8),
+    -- | Parameters of the command, in reverse
+    panelParameters :: ![Word8],
+    panelPixelBytes :: !Int,
+    panelFirstByte :: !(Maybe Word8),
+    panelColumns :: !(Int, Int),
+    panelPages :: !(Int, Int),
+    panelCursor :: !(Int, Int),
+    -- | Commands done, with their parameters and pixel bytes, in reverse
+    panelLog :: ![(Word8, [Word8], Int)],
+    -- | Memory Writes: when they came, and the memory then, in reverse
+    panelFrames :: ![(Int, UArray Int Word16)],
+    panelErrors :: ![String]
+  }
 
-width, height :: Int
-width = C.natToNum @Width
-height = C.natToNum @Height
+-- | Take a byte, as the ILI9488 does in 16 bits per pixel.
+takeByte :: IOUArray Int Word16 -> Panel -> Write -> IO Panel
+takeByte memory panel w
+  | writeData w == 0 = do
+      let done = case panelCommand panel of
+            Just c -> (c, reverse (panelParameters panel), panelPixelBytes panel) : panelLog panel
+            Nothing -> panelLog panel
+          started = panel {panelCommand = Just (writeByte w), panelParameters = [], panelPixelBytes = 0, panelFirstByte = Nothing, panelLog = done}
+      if writeByte w == 0x2C
+        then do
+          snapshot <- freeze memory
+          pure started {panelCursor = (fst (panelColumns panel), fst (panelPages panel)), panelFrames = (writeRise w, snapshot) : panelFrames panel}
+        else pure started
+  | panelCommand panel == Just 0x2C = case panelFirstByte panel of
+      Nothing -> pure panel {panelFirstByte = Just (writeByte w), panelPixelBytes = panelPixelBytes panel + 1}
+      Just first -> do
+        let (x, y) = panelCursor panel
+            (left, right) = panelColumns panel
+            (top, bottom) = panelPages panel
+            cursor
+              | x < right = (x + 1, y)
+              | y < bottom = (left, y + 1)
+              | otherwise = (left, top)
+            word = fromIntegral first `shiftL` 8 .|. fromIntegral (writeByte w)
+        if x < width && y < height
+          then writeArray memory (y * width + x) word
+          else pure ()
+        pure
+          panel
+            { panelFirstByte = Nothing,
+              panelPixelBytes = panelPixelBytes panel + 1,
+              panelCursor = cursor,
+              panelErrors = ["pixel off the screen" | x >= width || y >= height] <> panelErrors panel
+            }
+  | otherwise = do
+      let parameters = writeByte w : panelParameters panel
+          range = case reverse parameters of
+            [a, b, c, d] -> Just (word16 a b, word16 c d)
+            _ -> Nothing
+          word16 a b = fromIntegral a `shiftL` 8 .|. fromIntegral b
+      pure
+        panel
+          { panelParameters = parameters,
+            panelColumns = if panelCommand panel == Just 0x2A then maybe (panelColumns panel) id range else panelColumns panel,
+            panelPages = if panelCommand panel == Just 0x2B then maybe (panelPages panel) id range else panelPages panel
+          }
 
--- | The renderer's colour of pixel (x, y), its edge and gradient functions
--- evaluated directly instead of stepped from pixel to pixel.
-model :: Int -> Int -> Colour
-model x y = finish (products (segmentOf (pick (insideOf (fromIntegral y) es) ts)))
+-- | Commands and their parameters up to the given number of frames, with
+-- the bytes of pixels they take.
+expected :: Int -> [(Word8, [Word8], Int)]
+expected frames =
+  [ (0x36, [0x28], 0),
+    (0x3A, [0x55], 0),
+    (0x11, [], 0),
+    (0x2A, bytes 0 <> bytes (width - 1), 0),
+    (0x2B, bytes 0 <> bytes (height - 1), 0),
+    (0x2C, [], 2 * width * height),
+    (0x29, [], 0),
+    (0x2A, bytes windowLeft <> bytes (windowLeft + window - 1), 0),
+    (0x2B, bytes 0 <> bytes (window - 1), 0)
+  ]
+    <> replicate frames (0x2C, [], 2 * window * window)
   where
-    at sx sy s = toInteger sx * toInteger x + toInteger sy * toInteger y + toInteger s
-    es = C.map (\e -> exact "edge" (at (stepX e) (stepY e) (start e))) edges
-    ts = C.map (\f -> exact "fill" (at (fillStepX f) (fillStepY f) (fillStart f))) fills
+    bytes :: Int -> [Word8]
+    bytes v = [fromIntegral (v `shiftR` 8), fromIntegral v]
+
+-- | The window's pixel (i, j) at an angle as the renderer works it out,
+-- with its functions evaluated directly in Integer.
+model :: Angle -> Int -> Int -> Word16
+model a = \i j ->
+  let at :: (Bounded t, Integral t) => String -> Stepped -> t
+      at what f = exact what (valueAt f i j)
+      es = C.map (at "edge") edgeSteps
+      ts = C.map (at "fill") fillSteps
+      v = at "column" columnSteps
+   in word (rgb565 (finish (products (segmentOf (pick (insideOf v es) ts)))))
+  where
+    edgeSteps = C.map (rotated a . edgeFunction) edges
+    fillSteps = C.map (rotated a . fillFunction) fills
+    columnSteps = rotated a columnFunction
+
+-- | A function's value at the window's pixel (i, j), from its steps.
+valueAt :: Stepped -> Int -> Int -> Integer
+valueAt f i j = toInteger (startValue f) + toInteger i * along + toInteger j * down f
+  where
+    along = toInteger (alongRow f)
+
+-- | The step down a column, from the step to the next row.
+down :: Stepped -> Integer
+down f = toInteger (toNextRow f) + toInteger (window - 1) * toInteger (alongRow f)
 
 -- | An Integer in a narrower type, which must hold it.
 exact :: (Bounded a, Integral a) => String -> Integer -> a
 exact what v
-  | v >= toInteger (minBound `asTypeOf` r) && v <= toInteger (maxBound `asTypeOf` r) = r
+  | fits r v = r
   | otherwise = error (what <> " value " <> show v <> " out of range")
   where
     r = fromInteger v
 
--- | What the panel shows of a byte: its six upper bits, widened again.
-shown :: Word8 -> Word8
-shown b = let c = b `shiftR` 2 in (c `shiftL` 2) .|. (c `shiftR` 4)
+fits :: (Bounded a, Integral a) => a -> Integer -> Bool
+fits r v = v >= toInteger (minBound `asTypeOf` r) && v <= toInteger (maxBound `asTypeOf` r)
+
+word :: C.Vec 2 (BitVector 8) -> Word16
+word bytes = fromIntegral (C.pack bytes)
+
+-- | At every angle, the steps are the exactly turned gradient, rounded
+-- (half a unit, and a little more for the sine table's own rounding), the
+-- start and the step to the next row follow from them, and everything the
+-- renderer keeps fits its type in the window and one row past it.
+checkAngles :: [String]
+checkAngles =
+  [ problem
+  | a <- [minBound .. maxBound :: Angle],
+    let radians = 2 * pi * fromIntegral a / fromIntegral (C.natToNum @Angles :: Int) :: Double,
+    (name, function, inRange) <-
+      [("edge " <> show k, edgeFunction e, fits (0 :: EdgeValue)) | (k, e) <- zip [0 :: Int ..] (toList edges)]
+        <> [("fill " <> show k, fillFunction f, fits (0 :: FillValue)) | (k, f) <- zip [0 :: Int ..] (toList fills)]
+        <> [("column", columnFunction, fits (0 :: ColumnValue))],
+    let f = rotated a function
+        gx = fromIntegral (gradientX function) / 2 ^ gradientExtra
+        gy = fromIntegral (gradientY function) / 2 ^ gradientExtra
+        along = toInteger (alongRow f)
+        down' = down f
+        lastPixel = toInteger (window - 1)
+        kept =
+          [toInteger (startValue f), along, toInteger (toNextRow f)]
+            <> [valueAt f i j | i <- [0, window - 1], j <- [0, window]],
+    problem <-
+      [ name <> " at angle " <> show a <> ": " <> what
+      | (what, bad) <-
+          [ ("step along a row", abs (fromInteger along - (gx * cos radians - gy * sin radians)) > 0.6),
+            ("step down a column", abs (fromInteger down' - (gx * sin radians + gy * cos radians)) > 0.6),
+            ("start", toInteger (startValue f) /= toInteger (atCentre function) - (lastPixel * (along + down') + 1) `shiftR` 1),
+            ("out of range", not (all inRange kept))
+          ],
+        bad
+      ]
+  ]
+
+-- | The channels of an RGB 5-6-5 word.
+channels :: Word16 -> [Int]
+channels w = [fromIntegral (w `shiftR` 11), fromIntegral (w `shiftR` 5 .&. 63), fromIntegral (w .&. 31)]
+
+-- | What the panel shows of a word, widened to 8 bits a channel.
+shown :: Word16 -> [Word8]
+shown w = zipWith widen [5, 6, 5] (channels w)
+  where
+    widen :: Int -> Int -> Word8
+    widen bits c = fromIntegral ((c `shiftL` (8 - bits)) .|. (c `shiftR` (2 * bits - 8)))
 
 readPpm :: FilePath -> IO B.ByteString
 readPpm path = do
@@ -175,18 +334,53 @@ readPpm path = do
                in header (k - 1) (BC.unpack token : tokens) rest
     isSpace = (`elem` (" \t\r\n" :: String))
 
-writePpm :: FilePath -> B.ByteString -> IO ()
+writePpm :: FilePath -> [Word8] -> IO ()
 writePpm path pixels =
-  B.writeFile path (BC.pack ("P6\n" <> show width <> " " <> show height <> "\n255\n") <> pixels)
+  B.writeFile path (BC.pack ("P6\n" <> show width <> " " <> show height <> "\n255\n") <> B.pack pixels)
 
--- | Maximum difference over the channels of two pixels.
-distance :: [Word8] -> [Word8] -> Int
-distance a b = maximum (zipWith (\p q -> abs (fromIntegral p - fromIntegral q)) a b)
+-- | Compare a frame with the reference as the panel would show it: in RGB
+-- 5-6-5, where colours one step apart in a channel are the same. A pixel
+-- that differs is on an edge when one of its neighbours in the reference
+-- has another colour, which the frame shows instead. Writes the frame and
+-- the difference; returns the pixels on edges and elsewhere that differ.
+compareFrame :: FilePath -> FilePath -> UArray Int Word16 -> B.ByteString -> IO (Int, [(Int, Int)])
+compareFrame framePath diffPath frame reference = do
+  let references :: UArray Int Word16
+      references =
+        listArray
+          (0, width * height - 1)
+          [word (rgb565 (C.map (\c -> fromIntegral (B.index reference (3 * i + c))) (C.iterateI (+ 1) 0))) | i <- [0 .. width * height - 1]]
+      ref x y = channels (references ! (y * width + x))
+      ours x y = channels (frame ! (y * width + x))
+      steps a b = maximum (zipWith (\p q -> abs (p - q)) a b)
+      neighbours x y =
+        [ref x' y' | dy <- [-1, 0, 1], dx <- [-1, 0, 1], (dx, dy) /= (0, 0), let x' = x + dx, let y' = y + dy, x' >= 0, x' < width, y' >= 0, y' < height]
+      verdict x y
+        | steps (ours x y) (ref x y) <= 1 = Nothing
+        | any (\n -> steps n (ref x y) > 2 && steps n (ours x y) <= 1) (neighbours x y) = Just True
+        | otherwise = Just False
+      verdicts = [((x, y), v) | y <- [0 .. height - 1], x <- [0 .. width - 1], Just v <- [verdict x y]]
+      panel = [c | i <- [0 .. width * height - 1], c <- shown (frame ! i)]
+      diff =
+        [ c
+        | y <- [0 .. height - 1],
+          x <- [0 .. width - 1],
+          c <- case verdict x y of
+            Nothing -> map (\v -> 255 - (255 - v) `div` 4) (shown (frame ! (y * width + x)))
+            Just _ -> [255, 0, 255]
+        ]
+  writePpm framePath panel
+  writePpm diffPath diff
+  pure (length (filter snd verdicts), [p | (p, False) <- verdicts])
 
 main :: IO ()
 main = do
-  [referencePath, framePath, diffPath] <- getArgs
+  stepArg : output : referencePaths <- getArgs
   let failWith message = hPutStrLn stderr ("frame-test: " <> message) >> exitFailure
+      frames = length referencePaths
+      step' = fromInteger (read stepArg) :: Angle
+      config = short step'
+      cycleLimit = 6 * (width * height + (frames + 1) * window * window) + 10_000
 
   -- The real waits, with the oscillator 1 % fast.
   let ms cycles = fromIntegral cycles * nsPerCycle / 1e6 :: Double
@@ -194,91 +388,97 @@ main = do
   unless (ms (resetWait hardware) >= 120) (failWith "Sleep Out within 120 ms of the reset")
   unless (ms (sleepOutWait hardware) >= 120) (failWith "a command within 120 ms of Sleep Out")
 
-  -- Edges long before the first, which the first ones are measured from.
+  -- The steps at every angle.
+  case checkAngles of
+    [] -> pure ()
+    problems -> failWith (unlines (take 10 problems))
+
+  -- Simulate until the frames are in the panel's memory: the clear, then
+  -- each frame, ends with the next Memory Write.
+  memory <- newArray (0, width * height - 1) 0 :: IO (IOUArray Int Word16)
   let never = -1_000_000
-      start' = Bus 0 (out initial) never never Nothing [] [] False
-      run !bus (lcd : rest)
-        | not (busDone bus) && null (busErrors bus) && busCycle bus < cycleLimit = run (watch bus lcd) rest
-      run bus _ = bus
-      bus = run start' (sampleN @Dom50 cycleLimit (core short))
-  unless (null (busErrors bus)) (failWith (unlines (busErrors bus)))
-  unless (busDone bus) (failWith ("no frame within " <> show cycleLimit <> " clocks"))
+      bus0 = Bus 0 (out initial) never never Nothing Nothing Nothing Nothing [] [] []
+      panel0 = Panel Nothing [] 0 Nothing (0, width - 1) (0, height - 1) (0, 0) [] [] []
+      run !bus !panel (lcd : rest)
+        | null (busErrors bus) && null (panelErrors panel) && length (panelFrames panel) < frames + 2 && busCycle bus < cycleLimit = do
+            let (bus', written) = watch bus lcd
+            panel' <- maybe (pure panel) (takeByte memory panel) written
+            run bus' panel' rest
+      run bus panel _ = pure (bus, panel)
+  (bus, panel) <- run bus0 panel0 (sampleN @Dom50 cycleLimit (core config))
+  unless (null (busErrors bus)) (failWith (unlines (take 10 (reverse (busErrors bus)))))
+  unless (null (panelErrors panel)) (failWith (unlines (take 10 (reverse (panelErrors panel)))))
+  unless (length (panelFrames panel) == frames + 2) (failWith (show frames <> " frames not within " <> show cycleLimit <> " clocks"))
 
   -- The waits, short here.
-  let writes = reverse (busWrites bus)
-      after code = case dropWhile (\w -> (writeData w, writeByte w) /= (0, code)) writes of
-        w : next : _ -> writeFall next - writeRise w
-        _ -> 0
-  case (busResetHigh bus, writes) of
-    (Just high, first : _) | high >= fromIntegral (resetPulse short) && writeFall first - high >= fromIntegral (resetWait short) -> pure ()
+  case (busResetHigh bus, busFirstFall bus) of
+    (Just high, Just first) | high >= fromIntegral (resetPulse config) && first - high >= fromIntegral (resetWait config) -> pure ()
     _ -> failWith "the reset is too short or the first command too early"
-  when (after 0x11 < fromIntegral (sleepOutWait short)) (failWith "a command too soon after Sleep Out")
+  case (busSleepOut bus, busAfterSleepOut bus) of
+    (Just sleepOut, Just after) | after - sleepOut >= fromIntegral (sleepOutWait config) -> pure ()
+    _ -> failWith "a command too soon after Sleep Out"
 
-  -- The commands, and the pixels between them.
-  let (before, after') = expected
-      bytes = [(writeData w, writeByte w) | w <- writes]
-      pixelBytes = 3 * width * height
-      (head', rest) = splitAt (length before) bytes
-      (pixels, tail') = splitAt pixelBytes rest
-  unless (head' == before) (failWith ("unexpected commands: " <> show (take 20 head')))
-  unless (length pixels == pixelBytes && all ((== 1) . fst) pixels) (failWith "not a frame of pixels")
-  unless (tail' == after') (failWith ("unexpected commands after the frame: " <> show (take 5 tail')))
-  let frame = B.pack (map snd pixels)
+  -- The commands, and the pixels they took.
+  let commands = reverse (panelLog panel)
+  unless (commands == expected frames) (failWith ("unexpected commands: " <> show (take 20 commands)))
 
-  -- Bit for bit against the direct model.
-  let pixelAt buffer i = [B.index buffer (3 * i + c) | c <- [0, 1, 2]]
-      modelled = B.pack [fromIntegral c | y <- [0 .. height - 1], x <- [0 .. width - 1], c <- toList (model x y)]
-      mismatches = [i | i <- [0 .. width * height - 1], pixelAt frame i /= pixelAt modelled i]
-  case mismatches of
-    [] -> pure ()
-    i : _ ->
-      failWith
-        ( show (length mismatches)
-            <> " pixels differ from the model, first ("
-            <> show (i `mod` width)
-            <> ", "
-            <> show (i `div` width)
-            <> "): "
-            <> show (pixelAt frame i)
-            <> " instead of "
-            <> show (pixelAt modelled i)
-        )
+  -- Every frame takes as long as the next.
+  let snapshots = reverse (panelFrames panel)
+      starts = map fst (drop 1 snapshots)
+      periods = zipWith (-) (drop 1 starts) starts
+  period <- case periods of
+    p : _ | all (== p) periods -> pure p
+    _ -> failWith ("frames of different lengths: " <> show periods) >> pure 0
+  when (period > 6 * window * window + frameOverhead) (failWith ("frames of " <> show period <> " clocks"))
 
-  -- Against the SVG: only edge pixels may differ, and only a few. A pixel
-  -- is on an edge when one of its neighbours in the reference has another
-  -- colour, which the frame shows instead.
-  reference <- readPpm referencePath
-  let panel = B.map shown frame
-      ref x y = pixelAt reference (y * width + x)
-      ours x y = pixelAt panel (y * width + x)
-      neighbours x y =
-        [ref x' y' | dy <- [-1, 0, 1], dx <- [-1, 0, 1], (dx, dy) /= (0, 0), let x' = x + dx, let y' = y + dy, x' >= 0, x' < width, y' >= 0, y' < height]
-      verdict x y
-        | distance (ours x y) (ref x y) <= 6 = Nothing
-        | any (\n -> distance n (ref x y) > 12 && distance n (ours x y) <= 6) (neighbours x y) = Just True
-        | otherwise = Just False
-      verdicts = [((x, y), v) | y <- [0 .. height - 1], x <- [0 .. width - 1], Just v <- [verdict x y]]
-      onEdges = length (filter snd verdicts)
-      elsewhere = [p | (p, False) <- verdicts]
-      diff =
-        B.pack
-          [ c
-          | y <- [0 .. height - 1],
-            x <- [0 .. width - 1],
-            c <- case verdict x y of
-              Nothing -> map (\v -> 255 - (255 - v) `div` 4) (ours x y)
-              Just _ -> [255, 0, 255]
-          ]
-  writePpm framePath panel
-  writePpm diffPath diff
-  unless (null elsewhere) (failWith (show (length elsewhere) <> " pixels off the edges differ from the SVG, e.g. " <> show (take 5 elsewhere)))
-  when (onEdges > edgeBudget) (failWith (show onEdges <> " edge pixels differ from the SVG, more than " <> show edgeBudget))
-  putStrLn
-    ( "frame-test: "
-        <> show (length writes)
-        <> " writes in "
-        <> show (busCycle bus)
-        <> " clocks; the frame equals the model; "
-        <> show onEdges
-        <> " edge pixels differ from the SVG"
-    )
+  -- LED1 lights once, after the clear's Memory Write and before the first
+  -- frame's, and LED2 doesn't change in the frames simulated.
+  let clearStart = fst (snapshots !! 0)
+      firstFrame = fst (snapshots !! 1)
+  case reverse (busLed1 bus) of
+    [(c, 0)] | c > clearStart && c < firstFrame -> pure ()
+    changes -> failWith ("LED1 changed " <> show changes <> ", not once to lit between cycles " <> show clearStart <> " and " <> show firstFrame)
+  unless (null (busLed2 bus)) (failWith ("LED2 changed " <> show (reverse (busLed2 bus))))
+
+  -- The clear, and the frames bit for bit against the model, with the rest
+  -- of the screen white.
+  let cleared = snd (snapshots !! 1)
+  unless (all (\i -> cleared ! i == 0xFFFF) [0 .. width * height - 1]) (failWith "the screen is not white after the clear")
+  results <- forM (zip3 [0 :: Int ..] (map snd (drop 2 snapshots)) referencePaths) $ \(k, frame, referencePath) -> do
+    let a = fromIntegral k * step'
+        pixel = model a
+        expectedAt x y
+          | x >= windowLeft && x < windowLeft + window && y < window = pixel (x - windowLeft) y
+          | otherwise = 0xFFFF
+        mismatches = [(x, y) | y <- [0 .. height - 1], x <- [0 .. width - 1], frame ! (y * width + x) /= expectedAt x y]
+    case mismatches of
+      [] -> pure ()
+      (x, y) : _ ->
+        failWith
+          ( "frame "
+              <> show k
+              <> ": "
+              <> show (length mismatches)
+              <> " pixels differ from the model, first ("
+              <> show x
+              <> ", "
+              <> show y
+              <> "): "
+              <> show (frame ! (y * width + x))
+              <> " instead of "
+              <> show (expectedAt x y)
+          )
+
+    -- Against the SVG: only edge pixels may differ, and only a few.
+    reference <- readPpm referencePath
+    (onEdges, elsewhere) <- compareFrame (output <> "/frame-" <> show k <> ".ppm") (output <> "/diff-" <> show k <> ".ppm") frame reference
+    unless (null elsewhere) (failWith ("frame " <> show k <> ": " <> show (length elsewhere) <> " pixels off the edges differ from the SVG, e.g. " <> show (take 5 elsewhere)))
+    when (onEdges > edgeBudget) (failWith ("frame " <> show k <> ": " <> show onEdges <> " edge pixels differ from the SVG, more than " <> show edgeBudget))
+    pure (a, onEdges)
+
+  printf
+    "frame-test: %d clocks a frame, %.2f frames a second at 50 MHz; every frame equals the model; edge pixels that differ from the SVG, by angle in 1/%d of a turn: %s\n"
+    period
+    (50e6 / fromIntegral period :: Double)
+    (C.natToNum @Angles :: Int)
+    (intercalate ", " [show a <> ": " <> show n | (a, n) <- results])

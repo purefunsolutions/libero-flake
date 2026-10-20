@@ -281,31 +281,55 @@ nix run .#hello-fpga-blinky -- --simulate --testbench core
 
 The kit's LCD board carries a 3.5" panel of 480 by 320 pixels with an
 ILI9488 controller, on an 8-bit parallel bus. `hello-fpga-nixos-logo`
-draws the NixOS logo on it: the rainbow snowflake from
-[NixOS/nixos-artwork][nixos-artwork], which the build downloads. Below,
-the kit drawing it, photographed and through the webcam; neither camera
-gets the panel's colours quite right.
+turns the NixOS logo on it at 81 frames a second: the rainbow snowflake
+from [NixOS/nixos-artwork][nixos-artwork], which the build downloads.
+Below, the kit drawing it, photographed and through the webcam; neither
+camera gets the panel's colours quite right.
 
 <img src="docs/nixos-logo.jpg" height="290" alt="The Hello FPGA kit's LCD showing the NixOS rainbow snowflake">
 <img src="docs/nixos-logo-webcam.jpg" height="290" alt="The same LCD through the webcam">
 
 No memory holds the picture. Each edge of the snowflake's six lambdas is
 a linear function of the pixel's position, stepped by one addition per
-pixel. A pixel is inside a lambda when an odd number of its edges lie to
-its left, the SVG's own rule, and takes its colour from the lambda's
+pixel. So are the lambdas' gradients, and the logo's own column. A pixel
+is inside a lambda when an odd number of its edges cross that column
+above it, the SVG's own rule, and takes its colour from the lambda's
 gradient. `flake-geometry.py` derives these functions from the SVG.
 
-Writing the frame takes 37 ms, and LED1 lights when it is done. SW1
-draws it again.
+Turning the logo turns the gradients of these functions. Before each
+frame, a rotation unit works them out for the new angle, with a sine
+table and four math blocks. The logo turns clockwise by 1/1024 of a turn a
+frame, a whole turn in 12.6 s.
 
-Its check `frame` needs no Microchip software. It simulates the Clash
-design clock by clock, decodes what it writes to the panel, and checks
-the panel's timing and commands. It compares the frame bit for bit with a
-direct model of the renderer, and with `rsvg-convert`'s rendering of the
-SVG, from which only 8 pixels on edges differ.
+The frame rate comes from the panel's bus:
+
+- The ILI9488 takes a byte in no less than 40 ns. Three clocks of the
+  50 MHz oscillator, 60 ns, are enough even when the oscillator runs 1 %
+  fast.
+- A pixel takes two bytes, in 16-bit colour.
+- Only the 320 by 320 square that the logo turns in is written again.
+
+A frame takes 614,472 clocks, which gives 81.37 frames a second. LED2
+toggles every 64 frames; timed with the webcam, the kit makes 81.36. The
+panel refreshes itself at 61 Hz. Its tearing-effect signal, which would
+let frames wait for the refresh, isn't connected on the LCD board, so a
+frame can tear. Between two frames the logo's tips move about a pixel,
+though, so it doesn't show. LED1 lights when the frames start, and SW1
+starts again.
+
+Its check `frame` needs no Microchip software:
+
+- It simulates the Clash design clock by clock and models the panel's
+  memory from what the design writes to it.
+- It checks the panel's timing and commands, and that every frame takes
+  the same number of clocks.
+- It compares the first four frames, turned by 0°, 103°, 206° and 309°,
+  bit for bit with a direct model of the renderer.
+- It compares them with `rsvg-convert`'s renderings of the SVG turned as
+  far: 11 to 20 pixels on edges differ.
 
 ```sh
-nix build .#checks.<system>.hello-fpga-nixos-logo-frame    # frame.png, diff.png
+nix build .#checks.<system>.hello-fpga-nixos-logo-frame    # frame-N.png, diff-N.png
 nix run .#hello-fpga-nixos-logo    # Libero: out/hello-fpga-nixos-logo/
 nix run .#flash-hello-fpga -- out/hello-fpga-nixos-logo
 ```

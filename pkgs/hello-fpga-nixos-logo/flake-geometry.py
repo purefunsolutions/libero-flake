@@ -4,22 +4,32 @@
 """Turn the NixOS rainbow snowflake into constants for the Clash renderer.
 
 Reads nix-snowflake-rainbow.svg from NixOS/nixos-artwork and writes
-Geometry.hs: the edges of its six lambdas as integer edge functions and
-their linear gradients as integer ramps, at pixel centres of the LCD. The
-logo is placed as `rsvg-convert --page-width W --page-height H --left L
---top T -w S -h S` places it, so the two renderings can be compared.
+Geometry.hs: the edges of its six lambdas and their linear gradients as
+linear functions of the pixel position, which the renderer turns about the
+centre of the screen. The logo is placed as `rsvg-convert --page-width W
+--page-height H --left L --top T -w S -h S` places it, so the two renderings
+can be compared; with --rotate N, it writes the SVG turned by N/1024 of a
+turn instead, for rsvg-convert.
 
-Edge e of a lambda is E = stepX*x + stepY*y + start at the centre of pixel
-(x, y), in 1/4096 pixel: the distance to the edge's line, oriented so that
-E >= 0 when the edge crosses row y left of the pixel. It crosses the rows
-[firstRow, endRow). A pixel is inside a lambda when an odd number of its
-edges count, the even-odd rule of the SVG. Edges that cross no row are left
-out.
+Every function is given by its gradient at angle 0, in 1/16 of its unit per
+pixel, and its value at the centre of the screen, which turning the logo
+doesn't change: turning it by an angle turns the gradients. The renderer
+evaluates them at pixel centres. They are:
 
-The gradient parameter of a lambda is t = stepX*x + stepY*y + start in
-1/65536, clamped to [0, 1]. Each of its two segments has a start and, per
-channel, a base colour and a slope: colour = base + (d*slope + 2^(n-1)) >> n
-with d = t - start and n the slope shift.
+- the edges of the lambdas, E in 1/4096 pixel: the distance to the edge's
+  line, oriented so that E >= 0 below the edge in the logo's own frame;
+- the logo's own column, v in 1/4096 pixel, 0 at the centre;
+- the gradient parameter t of each lambda in 1/65536, which the renderer
+  clamps to [0, 1]. Each of its two segments has a start and, per channel,
+  a base colour and a slope: colour = base + (d*slope + 2^(n-1)) >> n with
+  d = t - start and n the slope shift.
+
+A pixel counts an edge when the edge crosses the logo's column through the
+pixel above it: E >= 0, and v between the columns of the edge's ends, which
+are rounded to 1/16 pixel. A pixel is inside a lambda when an odd number of
+its edges count, the even-odd rule of the SVG. The ray is vertical in the
+logo's frame because every edge is far from vertical there, which keeps
+the rounding of the functions and the columns from adding stray pixels.
 
 Only what this SVG uses is supported, and anything else is refused: paths
 of straight lines, similarity transforms, linear gradients with three opaque
@@ -36,9 +46,15 @@ import xml.etree.ElementTree as ET
 SVG = "{http://www.w3.org/2000/svg}"
 XLINK = "{http://www.w3.org/1999/xlink}href"
 
-EDGE_ONE = 1 << 12  # edge functions: 1/4096 pixel
+EDGE_ONE = 1 << 12  # edge functions and the column: 1/4096 pixel
 FILL_ONE = 1 << 16  # gradient parameter: 1/65536
 SLOPE_BITS = 18  # signed slopes, one SmartFusion 2 math block operand
+GRADIENT_BITS = 18  # signed gradients, one math block operand too
+GRADIENT_EXTRA = 4  # fraction bits of the gradients beyond their unit
+SINE_ONE = 1 << 16  # sines and cosines: 1/65536
+ANGLES = 1024  # angles in a turn
+COLUMN_SHIFT = 8  # the edges' ends are in 1/16 pixel: v >> 8
+RAY_CLEARANCE = 20  # degrees between the vertical ray and every edge
 
 
 class GeometryError(Exception):
@@ -313,50 +329,55 @@ def check_shapes(lambdas):
 
 def signed_bits(values):
     """Bits of the smallest signed type holding all values."""
+    low, high = min(values), max(values)
     bits = 1
-    while not all(-(1 << (bits - 1)) <= v < (1 << (bits - 1)) for v in values):
+    while not -(1 << (bits - 1)) <= low <= high < (1 << (bits - 1)):
         bits += 1
     return bits
 
 
-def linear_extremes(step_x, step_y, start, width, height):
-    """A linear function's values at the screen's corners, one row past the
-    last: the renderer steps once more after the last pixel."""
-    return [
-        step_x * x + step_y * y + start for x in (0, width - 1) for y in (0, height)
-    ]
+def invert(m):
+    a, b, c, d, e, f = m
+    det = a * d - b * c
+    return (
+        d / det,
+        -b / det,
+        -c / det,
+        a / det,
+        (c * f - d * e) / det,
+        (b * e - a * f) / det,
+    )
 
 
-def edge_function(p, q, height):
-    """Edge function and row span of the edge p -> q, or None if it crosses
-    no row's pixel centres."""
+def gradient(vector, unit):
+    """A gradient at angle 0 as the renderer keeps it: in 1/16 of the
+    function's unit per pixel."""
+    stored = tuple(round(unit * (1 << GRADIENT_EXTRA) * c) for c in vector)
+    check(signed_bits(stored) <= GRADIENT_BITS, "a gradient is too steep")
+    return stored
+
+
+def edge_function(p, q):
+    """Gradient and value at the centre of the edge function of p -> q, both
+    in screen pixels from the centre."""
     dx, dy = q[0] - p[0], q[1] - p[1]
-    first = min(height, max(0, math.ceil(min(p[1], q[1]) - 0.5)))
-    end = min(height, max(0, math.ceil(max(p[1], q[1]) - 0.5)))
-    if first >= end:
-        return None
     length = math.hypot(dx, dy)
-    sign = 1 if dy > 0 else -1
-    step_x = round(EDGE_ONE * sign * dy / length)
-    step_y = round(-EDGE_ONE * sign * dx / length)
-    check(step_x != 0, "an edge crossing rows is horizontal after rounding")
-    # Anchored at the edge's midpoint with the rounded steps, so that the
-    # rounding tilts the line about the edge instead of about pixel (0, 0).
-    mx, my = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
-    start = round(step_x * (0.5 - mx) + step_y * (0.5 - my))
-    return step_x, step_y, start, first, end
+    check(
+        abs(dx) >= math.sin(math.radians(RAY_CLEARANCE)) * length,
+        "an edge is too close to the vertical ray",
+    )
+    sign = 1 if dx > 0 else -1
+    normal = (-sign * dy / length, sign * dx / length)
+    at_centre = round(-EDGE_ONE * (normal[0] * p[0] + normal[1] * p[1]))
+    return gradient(normal, EDGE_ONE), at_centre
 
 
-def fill_function(polygon, g1, g2, stops):
+def fill_function(g1, g2, stops):
+    """The gradient parameter's function and the two segments, with g1 and
+    g2 in screen pixels from the centre."""
     vx, vy = g2[0] - g1[0], g2[1] - g1[1]
     norm = vx * vx + vy * vy
-    step_x = round(FILL_ONE * vx / norm)
-    step_y = round(FILL_ONE * vy / norm)
-    # Anchored at the lambda's centroid, for the same reason.
-    cx = sum(x for x, _ in polygon) / len(polygon)
-    cy = sum(y for _, y in polygon) / len(polygon)
-    t = ((cx - g1[0]) * vx + (cy - g1[1]) * vy) / norm
-    start = round(FILL_ONE * t + step_x * (0.5 - cx) + step_y * (0.5 - cy))
+    at_centre = round(-FILL_ONE * (g1[0] * vx + g1[1] * vy) / norm)
     check(len(stops) == 3, "gradients need three stops")
     offsets = [round(FILL_ONE * o) for o, _ in stops]
     check(
@@ -373,14 +394,14 @@ def fill_function(polygon, g1, g2, stops):
         )
         for i in range(2)
     ]
-    return step_x, step_y, start, segments
+    return (gradient((vx / norm, vy / norm), FILL_ONE), at_centre), segments
 
 
-def slope_shift(fills):
+def slope_shift(segment_pairs):
     """The largest shift whose slopes all fit SLOPE_BITS signed bits."""
     ratios = [
         abs(delta) / length
-        for _, _, _, segments in fills
+        for segments in segment_pairs
         for _, length, _, deltas in segments
         for delta in deltas
     ]
@@ -389,6 +410,57 @@ def slope_shift(fills):
     while shift < 32 and all(round(r * (1 << (shift + 1))) <= limit for r in ratios):
         shift += 1
     return shift
+
+
+def sine_table():
+    """A quarter of a sine wave, in 1/65536."""
+    return [
+        round(SINE_ONE * math.sin(2 * math.pi * i / ANGLES))
+        for i in range(ANGLES // 4 + 1)
+    ]
+
+
+def sine(table, angle):
+    """The renderer's sine of angle/ANGLES of a turn."""
+    quarter = ANGLES // 4
+    i = angle % quarter
+    return [table[i], table[quarter - i], -table[i], -table[quarter - i]][
+        angle // quarter % 4
+    ]
+
+
+def rotated(table, angle, function, last):
+    """What the renderer makes of a function at an angle, with the same
+    integer arithmetic as `rotated` in NixosLogo.hs: its steps along a row
+    and down a column of the window, its value at the window's first pixel,
+    its step from the end of a row to the start of the next, and twice its
+    change from the centre to the first pixel, plus one, which the
+    rotation unit holds too."""
+    (gx, gy), at_centre = function
+    s = sine(table, angle)
+    c = sine(table, (angle + ANGLES // 4) % ANGLES)
+    shift = SINE_ONE.bit_length() - 1 + GRADIENT_EXTRA
+    half = 1 << (shift - 1)
+    along = (gx * c - gy * s + half) >> shift
+    down = (gx * s + gy * c + half) >> shift
+    offset = last * (along + down) + 1
+    return along, down, at_centre - (offset >> 1), down - last * along, offset
+
+
+def widths(table, functions, size, constants=()):
+    """Bits of the values the renderer keeps of these functions at every
+    angle, in the window and one row past it (its pipeline looks ahead),
+    and of the constants it compares them with; and bits of the rotation
+    unit's results."""
+    last = size - 1
+    kept, results = list(constants), []
+    for angle in range(ANGLES):
+        for function in functions:
+            along, down, start, row_step, offset = rotated(table, angle, function, last)
+            kept += [start + i * along + j * down for i in (0, last) for j in (0, size)]
+            kept += [along, row_step]
+            results += [along, down, start, row_step, offset, function[1]]
+    return signed_bits(kept), signed_bits(results)
 
 
 def haskell_int(value):
@@ -404,43 +476,101 @@ def haskell_vec(items, indent):
     )
 
 
+def haskell_numbers(values, indent, per_line=8):
+    """A Vec of numbers, several to a line."""
+    pad = " " * indent
+    lines = [
+        " :> ".join(map(haskell_int, values[i : i + per_line]))
+        for i in range(0, len(values), per_line)
+    ]
+    return "\n" + pad + ("\n" + pad + ":> ").join(lines) + "\n" + pad + ":> Nil"
+
+
+def placement(svg, width, height, left, top, size):
+    """The screen, checked: the logo turns about its centre within the
+    square of the screen's height in its middle."""
+    check(
+        width >= height and width % 2 == 0 and height % 2 == 0,
+        "the screen must be landscape, with even sides",
+    )
+    return svg.screen(width, height, left, top, size), (width / 2, height / 2)
+
+
 def compute(svg_path, width, height, left, top, size):
-    """The lambdas, their edges and fills, the slope shift and the widths."""
+    """The lambdas, their edges and fills, the columns of the edges' ends,
+    the column function, the sine table, the slope shift and the widths."""
     svg = Svg(svg_path)
-    lambdas = svg.lambdas(svg.screen(width, height, left, top, size))
+    to_screen, centre = placement(svg, width, height, left, top, size)
+    lambdas = svg.lambdas(to_screen)
     check(len(lambdas) == 6, f"expected six lambdas, found {len(lambdas)}")
     check_shapes(lambdas)
+    radius = max(
+        math.dist(centre, p) for _, polygon, _, _, _ in lambdas for p in polygon
+    )
+    check(
+        radius <= height / 2,
+        f"the logo, {radius:.2f} pixels from the centre, can't turn on the screen",
+    )
 
-    edges, fills = [], []
+    def relative(p):
+        return (p[0] - centre[0], p[1] - centre[1])
+
+    edges, columns, fills = [], [], []
     for k, (_, polygon, g1, g2, stops) in enumerate(lambdas):
-        for p, q in edges_of(polygon):
-            edge = edge_function(p, q, height)
-            if edge is not None:
-                edges.append((k,) + edge)
-        fills.append(fill_function(polygon, g1, g2, stops))
+        points = [relative(p) for p in polygon]
+        first = len(edges)
+        for i, (p, q) in enumerate(edges_of(points)):
+            edges.append((k, first + (i + 1) % len(points), edge_function(p, q)))
+            columns.append(round(p[0] * (EDGE_ONE >> COLUMN_SHIFT)))
+        fills.append(fill_function(relative(g1), relative(g2), stops))
+    column = (gradient((1, 0), EDGE_ONE), 0)
 
-    shift = slope_shift(fills)
-    edge_values = [
-        v
-        for _, sx, sy, start, _, _ in edges
-        for v in linear_extremes(sx, sy, start, width, height)
-        + [sx, sy, sy - (width - 1) * sx, start]
-    ]
-    fill_values = [
-        v
-        for sx, sy, start, segments in fills
-        for v in linear_extremes(sx, sy, start, width, height)
-        + [sx, sy, sy - (width - 1) * sx, start, FILL_ONE]
-        + [o for o, _, _, _ in segments]
-    ]
-    edge_bits, fill_bits = signed_bits(edge_values), signed_bits(fill_values)
-    return lambdas, edges, fills, shift, edge_bits, fill_bits
+    table = sine_table()
+    shift = slope_shift([segments for _, segments in fills])
+    edge_bits, edge_results = widths(table, [f for _, _, f in edges], height)
+    # The renderer clamps t to [0, FILL_ONE] and compares it with the
+    # segments' starts.
+    starts = [start for _, segments in fills for start, _, _, _ in segments]
+    fill_bits, fill_results = widths(
+        table, [f for f, _ in fills], height, constants=[FILL_ONE, *starts]
+    )
+    column_bits, column_results = widths(table, [column], height)
+    check(
+        signed_bits(columns) <= column_bits - COLUMN_SHIFT,
+        "the edges' ends are off the screen",
+    )
+    rotation_bits = max(
+        edge_results, fill_results, column_results, edge_bits, fill_bits, column_bits
+    )
+    return (
+        lambdas,
+        radius,
+        edges,
+        columns,
+        column,
+        fills,
+        table,
+        shift,
+        (edge_bits, fill_bits, column_bits, rotation_bits),
+    )
 
 
 def generate(svg_path, width, height, left, top, size):
-    lambdas, edges, fills, shift, edge_bits, fill_bits = compute(
-        svg_path, width, height, left, top, size
-    )
+    (
+        lambdas,
+        radius,
+        edges,
+        columns,
+        column,
+        fills,
+        table,
+        shift,
+        (edge_bits, fill_bits, column_bits, rotation_bits),
+    ) = compute(svg_path, width, height, left, top, size)
+
+    def linear(function):
+        (gx, gy), at_centre = function
+        return f"Linear {haskell_int(gx)} {haskell_int(gy)} {haskell_int(at_centre)}"
 
     def segment(o, length, base, deltas):
         slopes = [round(delta * (1 << shift) / length) for delta in deltas]
@@ -450,16 +580,10 @@ def generate(svg_path, width, height, left, top, size):
             f" ({' :> '.join(map(haskell_int, slopes))} :> Nil)"
         )
 
-    edge_lines = [
-        f"Edge {k} {haskell_int(sx)} {haskell_int(sy)}"
-        f" {haskell_int(sy - (width - 1) * sx)} {haskell_int(start)} {first} {end}"
-        for k, sx, sy, start, first, end in edges
-    ]
+    edge_lines = [f"Edge {k} {next_} ({linear(f)})" for k, next_, f in edges]
     fill_lines = [
-        f"Fill {haskell_int(sx)} {haskell_int(sy)}"
-        f" {haskell_int(sy - (width - 1) * sx)} {haskell_int(start)}"
-        f" ({' :> '.join(segment(*s) for s in segments)} :> Nil)"
-        for sx, sy, start, segments in fills
+        f"Fill ({linear(f)}) ({' :> '.join(segment(*s) for s in segments)} :> Nil)"
+        for f, segments in fills
     ]
     with open(svg_path, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()
@@ -468,6 +592,7 @@ def generate(svg_path, width, height, left, top, size):
 -- Generated by flake-geometry.py from nix-snowflake-rainbow.svg (sha256
 -- {digest}), the NixOS logo, placed at
 -- left {left:g}, top {top:g}, size {size:g} on a {width}x{height} screen.
+-- It turns about the screen's centre, which it reaches {radius:.2f} pixels from.
 -- Lambdas, in SVG order: {names}.
 {{-# LANGUAGE DataKinds #-}}
 {{-# LANGUAGE NoImplicitPrelude #-}}
@@ -480,27 +605,50 @@ type Width = {width}
 
 type Height = {height}
 
--- | Wide enough for every edge function and gradient parameter on the
--- screen, and one row past it.
+-- | The square the logo turns in, Window pixels on a side, in the middle of
+-- the screen: from column WindowLeft and row 0.
+type Window = {height}
+
+type WindowLeft = {(width - height) // 2}
+
+-- | Wide enough for every value of the functions in the window, and one row
+-- past it, at every angle.
 type EdgeValue = Signed {edge_bits}
 
 type FillValue = Signed {fill_bits}
 
--- | Edges that cross a row, of all six lambdas.
+type ColumnValue = Signed {column_bits}
+
+-- | Wide enough for the rotation unit's results.
+type RotationValue = Signed {rotation_bits}
+
+-- | The edges of all six lambdas.
 type EdgeCount = {len(edges)}
 
--- | An edge of lambda 'lambda': E = stepX * x + stepY * y + start at the
--- centre of pixel (x, y), in 1/4096 pixel, E >= 0 when the edge crosses
--- row y left of the pixel. 'rowStep' takes E from the end of a row to the
--- start of the next. The edge crosses rows [firstRow, endRow).
+-- | Angles in a turn.
+type AngleBits = {ANGLES.bit_length() - 1}
+
+type Angles = {ANGLES}
+
+-- | A linear function of the pixel position, at angle 0: its gradient, in
+-- 1/2^gradientExtra of its unit per pixel, and its value at the centre of the
+-- screen, which turning the logo doesn't change.
+data Linear = Linear
+  {{ gradientX :: Signed {GRADIENT_BITS},
+    gradientY :: Signed {GRADIENT_BITS},
+    atCentre :: RotationValue
+  }}
+
+gradientExtra :: Int
+gradientExtra = {GRADIENT_EXTRA}
+
+-- | An edge of lambda 'lambda', from its end of the same index in
+-- 'endColumns' to the end 'nextEnd'. Its function E, in 1/4096 pixel, is
+-- E >= 0 below the edge in the logo's frame.
 data Edge = Edge
   {{ lambda :: Index 6,
-    stepX :: EdgeValue,
-    stepY :: EdgeValue,
-    rowStep :: EdgeValue,
-    start :: EdgeValue,
-    firstRow :: Unsigned 9,
-    endRow :: Unsigned 9
+    nextEnd :: Index EdgeCount,
+    edgeFunction :: Linear
   }}
 
 -- | A gradient segment from t = 'from' (1/65536) on: per channel,
@@ -512,14 +660,10 @@ data Segment = Segment
     slope :: Vec 3 (Signed {SLOPE_BITS})
   }}
 
--- | A lambda's gradient parameter t = fillStepX * x + fillStepY * y +
--- fillStart, in 1/65536, which the renderer clamps to [0, 65536], and its
--- two segments.
+-- | A lambda's gradient parameter t, in 1/65536, which the renderer clamps
+-- to [0, 65536], and its two segments.
 data Fill = Fill
-  {{ fillStepX :: FillValue,
-    fillStepY :: FillValue,
-    fillRowStep :: FillValue,
-    fillStart :: FillValue,
+  {{ fillFunction :: Linear,
     segments :: Vec 2 Segment
   }}
 
@@ -529,9 +673,43 @@ slopeShift = {shift}
 edges :: Vec EdgeCount Edge
 edges ={haskell_vec(edge_lines, 2)}
 
+-- | The logo's own column v, in 1/4096 pixel, 0 at the centre.
+columnFunction :: Linear
+columnFunction = {linear(column)}
+
+-- | The columns of the edges' ends in the logo's frame, in 1/4096 pixel
+-- shifted right by columnShift: 1/16 pixel.
+columnShift :: Int
+columnShift = {COLUMN_SHIFT}
+
+endColumns :: Vec EdgeCount ColumnValue
+endColumns ={haskell_numbers(columns, 2)}
+
 fills :: Vec {len(fills)} Fill
 fills ={haskell_vec(fill_lines, 2)}
+
+-- | sin(2 pi i / Angles) in 1/65536, for the first quarter of a turn.
+quarterSine :: Vec {len(table)} (Signed 18)
+quarterSine ={haskell_numbers(table, 2)}
 """
+
+
+def rotated_svg(svg_path, width, height, left, top, size, angle):
+    """The SVG with its content turned by angle/ANGLES of a turn, clockwise
+    on the screen, about the centre of the screen."""
+    svg = Svg(svg_path)
+    to_screen, centre = placement(svg, width, height, left, top, size)
+    to_user = invert(compose(to_screen, parse_transform(svg.root.get("transform"))))
+    cu, cv = apply(to_user, centre)
+    degrees = 360 * angle / ANGLES
+    group = ET.Element(SVG + "g", {"transform": f"rotate({degrees!r} {cu!r} {cv!r})"})
+    for child in list(svg.root):
+        svg.root.remove(child)
+        group.append(child)
+    svg.root.append(group)
+    ET.register_namespace("", SVG[1:-1])
+    ET.register_namespace("xlink", XLINK[1:].split("}")[0])
+    return ET.tostring(svg.root, encoding="unicode") + "\n"
 
 
 def main():
@@ -542,11 +720,19 @@ def main():
     parser.add_argument("--left", type=float, required=True)
     parser.add_argument("--top", type=float, required=True)
     parser.add_argument("--size", type=float, required=True)
+    parser.add_argument(
+        "--rotate",
+        type=int,
+        metavar="N",
+        help=f"write the SVG turned by N/{ANGLES} of a turn instead",
+    )
     args = parser.parse_args()
+    place = (args.width, args.height, args.left, args.top, args.size)
     try:
-        sys.stdout.write(
-            generate(args.svg, args.width, args.height, args.left, args.top, args.size)
-        )
+        if args.rotate is None:
+            sys.stdout.write(generate(args.svg, *place))
+        else:
+            sys.stdout.write(rotated_svg(args.svg, *place, args.rotate))
     except GeometryError as e:
         sys.exit(f"flake-geometry: {e}")
 
