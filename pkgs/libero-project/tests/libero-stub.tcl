@@ -15,6 +15,11 @@ foreach command {
     export_prog_job
     generate_component
     import_files
+    mss_configure_envm
+    mss_configure_instance
+    mss_disable_instance
+    mss_enable_instance
+    mss_save_instance_config
     new_project
     organize_tool_files
     run_tool

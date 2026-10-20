@@ -171,6 +171,32 @@ from `libero-megavault`: the runner gives Libero a writable copy of its
 vault, and Libero derives the cores' clock constraints, so the design's
 timing constraints need not repeat them.
 
+A SmartFusion 2 design can use the MSS too, the hard microcontroller
+subsystem with the Cortex-M3, the eNVM and the eSRAM, as a component its
+HDL instantiates. `mss` names the subsystem's instances to turn off and on
+and their parameters, as Libero's Tcl export of an MSS component has them,
+and `mss.envmClients` the files that programming writes into the eNVM:
+
+```nix
+mss = {
+  name = "sf2_mss"; # the module the HDL instantiates
+  disabled = ["MMUART_0" "MMUART_1"];
+  instances.RESET.FAB_M3_RESET_N_USED = true; # a port to hold the M3 in reset
+  envmClients = [
+    {
+      name = "boot";
+      file = ./boot.hex; # Intel HEX
+      baseAddress = 256; # bytes into the eNVM, a multiple of 128
+      words = 1024; # of 32 bits
+    }
+  ];
+};
+```
+
+With eNVM clients, the programming files program the eNVM as well as the
+fabric. Libero's usual way to the MSS, the System Builder, is left out: it
+can't hold the Cortex-M3 in reset while the fabric uses the MSS.
+
 Each bundle comes with these tests:
 
 - a dry run of its Tcl with every Libero command stubbed out, building
@@ -178,7 +204,7 @@ Each bundle comes with these tests:
 - its runner against a stub Libero;
 - for SmartFusion 2 and IGLOO 2, synthesis with Yosys' `synth_sf2`, which
   reports LUT, flip-flop and carry usage without a license. Designs with
-  IP cores skip it: Libero generates the cores' HDL.
+  IP cores or an MSS skip it: Libero generates their HDL.
 
 ### Building with Libero
 

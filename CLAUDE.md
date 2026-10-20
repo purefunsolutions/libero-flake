@@ -124,6 +124,32 @@ nix flake check --all-systems --no-update-lock-file &&
     CCC outputs), which goes wherever the SDC files go. Verified on the
     kit with a CCC making 200 MHz from the on-chip oscillator: SmartTime
     analysed the derived clock and met it with 2.9 ns of slack;
+  - SmartFusion 2's MSS (`mss`) as a component of its own, without the
+    System Builder (see SmartFusion 2 MSS below), after the cores:
+    `create_and_configure_core` of `Actel:SmartFusion2MSS:MSS:1.1.500`
+    with empty parameters, then `mss_disable_instance`,
+    `mss_enable_instance`, `mss_configure_instance` and
+    `mss_save_instance_config` per instance, `mss_configure_envm` and
+    `generate_component`, in the order of Libero's own Tcl export of an
+    MSS component. The instances are those of the core's design in the
+    vault (`mssInstances`). Checked: known instances, none both disabled
+    and enabled or disabled and configured, and not the name `mss`, which
+    Libero refuses in any case. One MSS per project, Libero's limit;
+  - eNVM clients (`mss.envmClients`): their files go to `envm/`, and
+    `build.tcl` writes the eNVM's configuration, `project/envm.cfg`, in
+    the shape Libero writes it back: an `nvm_set_data_storage_client` per
+    file, `-base_address` in bytes and decimal (Libero reads `{0x100}` as
+    0, silently), locked there. Checked: page-aligned (128 bytes), no
+    overlaps, the formats of Libero's help on `nvm_update_storage_client`
+    (only INTELHEX tried). With clients, `programmingComponents` defaults
+    to FABRIC and ENVM, which SmartFusion 2's trusted facility files take;
+    ENVM needs clients;
+  - simulations of designs with an MSS: its model runs the Cortex-M3's bus
+    functional model even with the M3 in reset, and the do file first
+    compiles its script, `test.bfm`, whose `user.bfm` calls
+    `subsystem_init`. Libero appends that procedure to an existing
+    `subsystem.bfm` (the System Builder writes one), but leaves a new one
+    empty, and the compilation fails; `simulate` seeds one;
   - testbenches (`testbenches`: a list of `{ name, hdl, top, ... }`, the
     first the runner's default; files in `testbench/<name>/`). When
     `LIBERO_SIMULATE` names a stage, only the one `LIBERO_TESTBENCH`
@@ -155,8 +181,8 @@ nix flake check --all-systems --no-update-lock-file &&
   - test: Yosys synthesis. `synth_sf2` maps to CFG LUTs, SLE flip-flops,
     ARI1 carry chains and IO/clock buffers. It infers no LSRAM, µSRAM or
     math blocks, and there is no open place and route for these families.
-    Not for designs with IP cores, whose HDL only Libero generates. Yosys
-    is an experiment here: it never steers a design;
+    Not for designs with IP cores or an MSS, whose HDL only Libero
+    generates. Yosys is an experiment here: it never steers a design;
 - `pkgs/libero-project/runner.sh`: `passthru.runner` of every bundle,
   built purely by Nix and run with `nix run`. Libero needs the network for
   its license, so it never runs inside a Nix build (no impure derivations,
@@ -295,6 +321,71 @@ nix flake check --all-systems --no-update-lock-file &&
   - `nixos-modules/tests/libero-license.nix` checks it with stub daemons.
     The real daemons were run under this unit in a NixOS VM test with a
     dummy license; that test needs the download, so it is not a check.
+
+## SmartFusion 2 MSS
+
+The microcontroller subsystem: Cortex-M3, eNVM, eSRAM, the fabric
+interfaces (FIC), the DDR controller (MDDR) and the M3's peripherals. Found
+with Libero 2026.1, headless:
+
+- `export_component_to_tcl -component <name> -file <f.tcl>` is the
+  headless "Export Script File": for an MSS or a System Builder component,
+  Tcl that makes it again, every instance or page with every parameter.
+  It is where `mss`'s instance and parameter names come from. Exporting a
+  System Builder component while it is open closes it: the next `sb_*`
+  command fails, "The component 'sb' doesn't exist".
+- The System Builder works headlessly too, with
+  `create_and_configure_core -core_vlnv {Actel:SystemBuilder:SystemBuilder:1.0.0}`
+  and empty parameters, then `open_sb_component`, `sb_configure_page` and
+  the other `sb_*` commands, `generate_sb_component` and
+  `close_sb_component`. Its pages and their parameters are in
+  `Designer/data/aPA4M/sysbld/SmartFusion2/pagelist.xml`. Fabric masters
+  go into the subsystem `FIC0_Slave_Subsystem`. `sb_configure_page` checks
+  no values: an unknown `SYSCLK_SOURCE` silently falls back to the
+  `CLK0_PAD` input; `OSC_50MHZ` is the on-chip oscillator. It can't hold
+  the Cortex-M3 in reset while the MSS runs: `FABRIC2M3RESET` (the hidden
+  RESET page) only connects M3_RESET_N to CoreResetP, which releases it
+  with the MSS. Its SmartDesign can't be edited either: `sd_*` edits pass,
+  but `generate_sb_component` undoes them and `generate_component` of it
+  aborts Libero (an assertion in `SdengineCore.cpp`). Hence `mss`.
+- FIC_0's slave interface (fabric masters into the MSS's memory map):
+  AHB-Lite with a two-bit HSIZE and no HBURST or HPROT. The MSS's
+  simulation model reads the eNVM in 5 and 9 cycles alternately at
+  50 MHz.
+- eNVM: the MSS maps it from 0x60000000. Libero's `.efc`
+  (`designer/<top>/<top>.efc`) gives a client's address doubled, 0x200 for
+  256 bytes; the simulation's `ENVM_init.mem` (`@20`, in 64-bit words)
+  and the model's reads at 0x60000100 confirm bytes.
+  `run_tool -name UPDATE_ENVM -script <cfg>` with
+  `nvm_update_storage_client` changes a client's file without synthesis
+  or layout; `export_bitstream_file` then generates the eNVM's programming
+  data again (GENERATEPROGRAMMINGDATA in a reopened project didn't). The
+  fabric's digest stays the same. The eNVM's digest doesn't change with a
+  client's address.
+- PLL supply: the resource report shows the project's default "PLL Supply
+  Voltage" of 2.5 V, while the MSS CCC's `MPLL_SUPPLY_VOLTAGE` defaults to
+  `3_3`. Which the kit has is unverified; it matters once the MSS's PLL
+  runs, for the MDDR.
+- MDDR (the kit's DDR3 is x8), tried as far as generation, through the
+  System Builder: DEVICEFEATURES `USE_MSS_EXTMEM:1`; the EXTMEM page's
+  `MSS_DDR_RATE_TYPE` (DDR3), `MSS_DDR_MEMORY_WIDTH` (8),
+  `MSS_DDR_MEMORY_ECC`, `MSS_DDR_FROM_FABRIC`, `MSS_DDR_SETTLING_TIME` and
+  `MSS_DDR_REGISTER_FILE`; the MDDR page, the MSS's MDDR instance
+  (`MSS_MDDR` 1.0.203): `MEMORY_TYPE` (LPDDR, DDR2, DDR3 and variants),
+  `MEMORY_WIDTH` (32, 16, 8), `MEMORY_ECC`, `MODE` (`MODE_DDR`,
+  `MODE_DDR_AHB0`, `MODE_DDR_AXI64`, ...), the derived `DQ_WIDTH`,
+  `DQS_WIDTH`, `DM_WIDTH` and `DQ_ECC_WIDTH`, and about 140 register
+  values (`DDRC_*_CR`, `PHY_*_CR`) that the GUI's configurator works out
+  from the memory's timing; the CLOCK page's `MDDRCLK_RATIO` and
+  `FIC64CLK_RATIO`. Generating it failed: "PA4MSSGEN1: Error generating
+  MSS_CCC. DDR/SMC_FIC_CLK must be equal to MDDR_CLK/n where n={3,6,12}"
+  (`FIC64CLK_RATIO`), and "The MSS MDDR PHY interface width is different
+  in the selected die": `DQ_WIDTH` stayed at 31, the GUI's derived widths
+  are not worked out headlessly. The System Builder has the Cortex-M3
+  write the MDDR's registers through CoreConfigP (the M3's FIC_2_APB to
+  the MSS's MDDR_APB_S) and CoreResetP; with the M3 in reset, the fabric
+  would drive MDDR_APB_S itself. `import_component_data -mddr` takes a
+  register file (untried).
 
 ## Hello FPGA kit
 

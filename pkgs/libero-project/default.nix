@@ -22,6 +22,17 @@
 #       name = "FCCC_C0";                # the module the HDL instantiates
 #       params = { GL0_IS_USED = true; GL0_OUT_0_FREQ = 200; };
 #     } ];
+#     mss = {                            # SmartFusion 2's MSS, see below
+#       name = "sf2_mss";                # the module the HDL instantiates
+#       disabled = [ "MMUART_0" ];       # its instances
+#       instances.RESET = { FAB_M3_RESET_N_USED = true; };
+#       envmClients = [ {                # eNVM content, programmed with it
+#         name = "boot";
+#         file = ./boot.hex;
+#         baseAddress = 256;             # bytes into the eNVM
+#         words = 1024;
+#       } ];
+#     };
 #     testbenches = [ {                  # for the runner's --simulate
 #       name = "chip";                   # --testbench chip; the first is
 #       hdl = [ ./blinky_tb.v ];         # the default. hdl as above, or
@@ -30,9 +41,10 @@
 #     } ];
 #   }
 #
-# The bundle holds the HDL, the constraints, and Tcl that creates the
-# project, configures the IP cores, runs synthesis, place and route and
-# timing analysis, and exports the programming files (tcl/build.tcl).
+# The bundle holds the HDL, the constraints, the eNVM files, and Tcl that
+# creates the project, configures the IP cores and the MSS, runs synthesis,
+# place and route and timing analysis, and exports the programming files
+# (tcl/build.tcl).
 # Building it needs no vendor tools; running it needs Libero and a license.
 # With IP cores, Libero also derives their clock constraints (CCC outputs,
 # oscillators), so the timing constraints need not repeat them. The same
@@ -42,14 +54,14 @@
 # passthru.runner: `nix run` target that builds the bundle with Libero
 # outside the Nix sandbox, where the license server is reachable (see
 # runner.sh), or simulates it. Null until a `libero` package is in scope,
-# and for designs with IP cores until `libero-megavault` is too. For
-# designs with testbenches it brings the simulators in scope,
+# and for designs with IP cores or the MSS until `libero-megavault` is too.
+# For designs with testbenches it brings the simulators in scope,
 # `libero-questasim` and `libero-modelsim`.
 #
 # passthru.tests: a dry run of the Tcl with every Libero command stubbed
 # (compared against `liberoCalls` if given), the runner against a stub
 # libero, and Yosys synthesis for the families Yosys supports, for designs
-# without IP cores.
+# without IP cores or the MSS.
 {
   lib,
   runCommand,
@@ -78,11 +90,28 @@
   timingConstraints ? [],
   # DAT, STP, JOB (see tcl/family/*.tcl)
   exports ? ["DAT" "STP"],
-  programmingComponents ? ["FABRIC"],
+  # What the programming files program: FABRIC, and ENVM for the eNVM
+  # clients. By default FABRIC, and ENVM too with eNVM clients.
+  programmingComponents ? null,
   # IP cores: { vlnv, name, params }, params being the core's configuration
   # (strings, integers or booleans) as Libero's create_and_configure_core
   # takes them. They come from libero-megavault, never downloaded.
   cores ? [],
+  # SmartFusion 2's microcontroller subsystem (MSS), as a component the HDL
+  # instantiates, made without the System Builder:
+  # { name, vlnv ? "Actel:SmartFusion2MSS:MSS:1.1.500", disabled ? [],
+  # enabled ? [], instances ? {}, envmClients ? [] }. name is the
+  # component's; disabled and enabled are instances of the MSS (CCC,
+  # FIC32_0, RESET, ...: mssInstances below) to turn off and on, and
+  # instances their parameters, { RESET = { FAB_M3_RESET_N_USED = true; }; },
+  # as in Libero's export of an MSS component to Tcl. envmClients are the
+  # eNVM's data storage clients, which programming writes:
+  # { name, file, format ? "INTELHEX", baseAddress, words, wordSize ? 32,
+  # useForSimulation ? false }: words of wordSize bits (8, 16 or 32) from
+  # a memory file in format (INTELHEX, MOTOROLAS, SIMPLEHEX or BINARY),
+  # baseAddress bytes into the eNVM, a multiple of its 128-byte pages;
+  # with useForSimulation in the MSS's simulation model too.
+  mss ? null,
   # Testbenches, the first being the runner's default:
   # { name, hdl, top, instance ? "<top>_0", time ? "-all" }. name for
   # --testbench, hdl as above, top its top module, instance the design's
@@ -118,14 +147,17 @@
     then value
     else throw "mkLiberoProject: unsupported characters in ${what}: '${value}'";
 
-  # Each core as a Tcl list: vlnv, component name, and its KEY:VALUE
-  # parameters.
-  coreParam = name: key: value:
-    safeWord "parameter ${key} of core ${name}" "${key}:${
+  # A core's or an MSS instance's parameter as KEY:VALUE.
+  param = owner: key: value:
+    safeWord "parameter ${key} of ${owner}" "${key}:${
       if builtins.isBool value
       then lib.boolToString value
       else toString value
     }";
+
+  # Each core as a Tcl list: vlnv, component name, and its KEY:VALUE
+  # parameters.
+  coreParam = name: param "core ${name}";
   coresTcl =
     lib.concatMapStringsSep " " (core: "{${
       lib.concatStringsSep " " [
@@ -135,6 +167,184 @@
       ]
     }}")
     cores;
+
+  # Names of components, MSS instances and eNVM clients: identifiers in
+  # Verilog and in Libero alike.
+  identifier = what: value:
+    if builtins.isString value && builtins.match "[A-Za-z][A-Za-z0-9_]*" value != null
+    then value
+    else throw "mkLiberoProject: ${what} is not an identifier: ${lib.generators.toPretty {} value}";
+  # Attribute sets with nothing but the attributes known: typos fail.
+  knownAttrs = what: names: attrs: let
+    unknown = lib.subtractLists names (lib.attrNames attrs);
+  in
+    if unknown == []
+    then attrs
+    else throw "mkLiberoProject: ${what} has unknown attributes: ${toString unknown}";
+  # A file's name in the bundle: stripHash's, without a store path's hash.
+  bundleName = path: let
+    name = builtins.unsafeDiscardStringContext (baseNameOf (toString path));
+    stripped = builtins.match "[0-9a-df-np-sv-z]{32}-(.*)" name;
+  in
+    if stripped == null
+    then name
+    else lib.head stripped;
+
+  # The instances of Actel:SmartFusion2MSS:MSS:1.1.500, from its design in
+  # the vault (they are the same in Libero's exports of MSS components).
+  mssInstances = [
+    "CAN"
+    "CC"
+    "CCC"
+    "CFGM"
+    "CM3"
+    "DDRB"
+    "DMA"
+    "EDAC"
+    "ENVM"
+    "FIC32_0"
+    "FIC32_1"
+    "GPIO"
+    "I2C_0"
+    "I2C_1"
+    "INTR"
+    "MAC"
+    "MDDR"
+    "MMUART_0"
+    "MMUART_1"
+    "RESET"
+    "RTC"
+    "SECURITY"
+    "SPI_0"
+    "SPI_1"
+    "SWITCH"
+    "USB"
+    "WATCHDOG"
+  ];
+  mssInstance = what: name:
+    if lib.elem name mssInstances
+    then name
+    else throw "mkLiberoProject: ${what}: the MSS has no instance ${lib.generators.toPretty {} name}; it has ${toString mssInstances}";
+
+  # The memory file formats of eNVM clients, from Libero's help on
+  # nvm_update_storage_client. Its pages are 128 bytes; clients start at
+  # one. Only INTELHEX has been tried.
+  envmFormats = ["INTELHEX" "MOTOROLAS" "SIMPLEHEX" "BINARY"];
+  envmPage = 128;
+  envmClient = client: let
+    c = knownAttrs "an eNVM client" ["name" "file" "format" "baseAddress" "words" "wordSize" "useForSimulation"] client;
+    name = identifier "eNVM client name" c.name;
+    what = "eNVM client ${name}";
+    format = c.format or "INTELHEX";
+    wordSize = c.wordSize or 32;
+    useForSimulation = c.useForSimulation or false;
+  in
+    if !(lib.elem format envmFormats)
+    then throw "mkLiberoProject: ${what}: format ${lib.generators.toPretty {} format} is none of ${toString envmFormats}"
+    else if !(builtins.isInt c.baseAddress && c.baseAddress >= 0 && lib.mod c.baseAddress envmPage == 0)
+    then throw "mkLiberoProject: ${what}: baseAddress must be a number of bytes, a multiple of ${toString envmPage}: ${lib.generators.toPretty {} c.baseAddress}"
+    else if !(builtins.isInt c.words && c.words > 0)
+    then throw "mkLiberoProject: ${what}: words must be a positive number: ${lib.generators.toPretty {} c.words}"
+    else if !(lib.elem wordSize [8 16 32])
+    then throw "mkLiberoProject: ${what}: wordSize must be 8, 16 or 32: ${lib.generators.toPretty {} wordSize}"
+    else if !(builtins.isBool useForSimulation)
+    then throw "mkLiberoProject: ${what}: useForSimulation must be a boolean"
+    else {
+      inherit name format wordSize useForSimulation;
+      inherit (c) file baseAddress words;
+      fileName = safeWord "the file name of ${what}" (bundleName c.file);
+      bytes = c.words * wordSize / 8;
+    };
+
+  # The MSS, checked, or null.
+  mssConfig =
+    if mss == null
+    then null
+    else let
+      m = knownAttrs "mss" ["name" "vlnv" "disabled" "enabled" "instances" "envmClients"] mss;
+      name = identifier "mss.name" m.name;
+      disabled = map (mssInstance "mss.disabled") (m.disabled or []);
+      enabled = map (mssInstance "mss.enabled") (m.enabled or []);
+      instances = lib.mapAttrs (instance: params:
+        lib.mapAttrsToList (param "MSS instance ${instance}") params)
+      (lib.mapAttrs' (instance: lib.nameValuePair (mssInstance "mss.instances" instance)) (m.instances or {}));
+      clients = map envmClient (m.envmClients or []);
+      clientNames = map (c: c.name) clients;
+      # Clients by address: each ends before the next one starts.
+      byAddress = lib.sort (a: b: a.baseAddress < b.baseAddress) clients;
+      overlaps = lib.filter (p: p.fst.baseAddress + p.fst.bytes > p.snd.baseAddress) (lib.zipLists byAddress (lib.drop 1 byAddress));
+      reused = names: lib.unique (lib.filter (n: lib.count (x: x == n) names > 1) names);
+    in
+      if device.family != "SmartFusion2"
+      then throw "mkLiberoProject: mss is for SmartFusion 2, not ${device.family}"
+      else if lib.toLower name == "mss"
+      then throw "mkLiberoProject: mss.name: Libero refuses ${name}, the MSS core's own name"
+      else if lib.elem name (map (core: core.name) cores ++ [top])
+      then throw "mkLiberoProject: mss.name ${name} is also the name of a core or of the top module"
+      else if lib.intersectLists disabled enabled != []
+      then throw "mkLiberoProject: MSS instances both disabled and enabled: ${toString (lib.intersectLists disabled enabled)}"
+      else if lib.intersectLists disabled (lib.attrNames instances) != []
+      then throw "mkLiberoProject: disabled MSS instances configured: ${toString (lib.intersectLists disabled (lib.attrNames instances))}"
+      else if clients != [] && lib.elem "ENVM" disabled
+      then throw "mkLiberoProject: eNVM clients, but the MSS's ENVM is disabled"
+      else if reused clientNames != []
+      then throw "mkLiberoProject: eNVM client names repeat: ${toString (reused clientNames)}"
+      else if reused (map (c: c.fileName) clients) != []
+      then throw "mkLiberoProject: eNVM clients' files share names: ${toString (reused (map (c: c.fileName) clients))}"
+      else if overlaps != []
+      then throw "mkLiberoProject: eNVM clients overlap: ${lib.concatMapStringsSep ", " (p: "${p.fst.name} and ${p.snd.name}") overlaps}"
+      else {
+        inherit name disabled enabled instances clients;
+        vlnv = safeWord "mss.vlnv" (m.vlnv or "Actel:SmartFusion2MSS:MSS:1.1.500");
+      };
+  envmClients =
+    if mssConfig == null
+    then []
+    else mssConfig.clients;
+
+  # The MSS as a Tcl list: component name, VLNV, the instances disabled,
+  # those enabled, and each configured one with its KEY:VALUE parameters.
+  mssTcl = lib.optionalString (mssConfig != null) (lib.concatStringsSep " " [
+    mssConfig.name
+    mssConfig.vlnv
+    "{${toString mssConfig.disabled}}"
+    "{${toString mssConfig.enabled}}"
+    "{${toString (lib.mapAttrsToList (instance: params: "${instance} {${toString params}}") mssConfig.instances)}}"
+  ]);
+  # Each eNVM client as a Tcl list: name, file in envm/, format, base
+  # address in bytes, words, word size, and 1 if simulated.
+  envmTcl =
+    lib.concatMapStringsSep " " (c: "{${toString [
+      c.name
+      c.fileName
+      c.format
+      c.baseAddress
+      c.words
+      c.wordSize
+      (
+        if c.useForSimulation
+        then 1
+        else 0
+      )
+    ]}}")
+    envmClients;
+
+  # Export components (export_bitstream_file's -trusted_facility_file_components).
+  components = let
+    given =
+      if programmingComponents != null
+      then programmingComponents
+      else ["FABRIC"] ++ lib.optional (envmClients != []) "ENVM";
+    unknown = lib.subtractLists ["FABRIC" "ENVM"] given;
+  in
+    if unknown != []
+    then throw "mkLiberoProject: programmingComponents: ${toString unknown}; SmartFusion 2's are FABRIC and ENVM"
+    else if lib.elem "ENVM" given && envmClients == []
+    then throw "mkLiberoProject: programmingComponents has ENVM, but the design has no eNVM clients"
+    else given;
+
+  # Designs whose project needs Libero's vault: IP cores or the MSS.
+  usesVault = cores != [] || mss != null;
 
   # Interpolated, not passed to toString: that copies a path to the store
   # and makes the bundle depend on it, so remote builders get it too.
@@ -162,7 +372,7 @@
       "device(die_voltage)" = safe "device.dieVoltage" device.dieVoltage;
       "device(part_range)" = safe "device.partRange" device.partRange;
       "export(formats)" = safe "exports" (toString exports);
-      "export(components)" = safe "programmingComponents" (toString programmingComponents);
+      "export(components)" = safe "programmingComponents" (toString components);
     }
     // {
       testbenches = toString testbenchNames;
@@ -194,15 +404,15 @@
       passthru = {
         inherit device top mkRunner;
         runner =
-          if libero == null || (cores != [] && libero-megavault == null)
+          if libero == null || (usesVault && libero-megavault == null)
           then null
           else
             mkRunner {
               liberoPackage = libero;
               vault =
-                if cores == []
-                then null
-                else libero-megavault.vault;
+                if usesVault
+                then libero-megavault.vault
+                else null;
               inherit simulators;
             };
         tests =
@@ -210,8 +420,9 @@
             libero-calls = dryRun;
             runner = runnerTest;
           }
-          # Not with IP cores: Libero generates their HDL, Yosys never sees it.
-          // lib.optionalAttrs (yosysSynth ? ${device.family} && hdlLanguage == "VERILOG" && cores == []) {
+          # Not with IP cores or the MSS: Libero generates their HDL, Yosys
+          # never sees it.
+          // lib.optionalAttrs (yosysSynth ? ${device.family} && hdlLanguage == "VERILOG" && !usesVault) {
             yosys = synth;
           };
       };
@@ -251,6 +462,11 @@
       add_all $out/constraints/io ${shellPaths ioConstraints}
       add_all $out/constraints/fp ${shellPaths floorplanConstraints}
       add_all $out/constraints/timing ${shellPaths timingConstraints}
+      ${lib.optionalString (envmClients != []) "mkdir $out/envm"}
+      ${lib.concatMapStrings (c: ''
+          add $out/envm ${lib.escapeShellArg "${c.file}"} ${c.fileName}
+        '')
+        envmClients}
       ${lib.concatMapStrings (tb: ''
           mkdir $out/testbench/${tb.name}
           add_all $out/testbench/${tb.name} ${shellPaths tb.hdl}
@@ -283,13 +499,16 @@
         '')
         testbenchNames}
         echo ${lib.escapeShellArg "set cores {${coresTcl}}"}
+        echo ${lib.escapeShellArg "set mss {${mssTcl}}"}
+        echo ${lib.escapeShellArg "set envm_clients {${envmTcl}}"}
       } >$out/tcl/params.tcl
     '';
 
   # The Tcl flow with every Libero command replaced by a stub that prints
   # its arguments: the build, then each testbench before synthesis without
   # a VCD, and the first after synthesis with its signals in one and after
-  # place and route in the GUI with every signal in one, with the do
+  # place and route in the GUI with every signal in one, with the files
+  # the flow writes for Libero: the eNVM configuration and the do and BFM
   # files.
   dryRun =
     runCommand "${pname}-libero-calls" {
@@ -299,6 +518,9 @@
       cd work
       export LIBERO_VAULT=/vault
       tclsh ${./tests/libero-stub.tcl} ${bundle}/tcl/build.tcl >calls.log
+      if [ -e project/envm.cfg ]; then
+        sed "s/^/# envm.cfg: /" project/envm.cfg >>calls.log
+      fi
       ${lib.optionalString (testbenches != []) ''
         export LIBERO_SIMULATOR=/simulator/bin/vsim LIBERO_SIMULATOR_TOOL="QuestaSim ME"
         for run in ${lib.escapeShellArgs (map (name: "presynth LIBERO_TESTBENCH=${name}") testbenchNames
@@ -309,7 +531,7 @@
           rm -rf project
           echo "# LIBERO_SIMULATE=$run" >>calls.log
           env LIBERO_SIMULATE=$run tclsh ${./tests/libero-stub.tcl} ${bundle}/tcl/build.tcl >>calls.log
-          for do in vcd.do gui.do; do
+          for do in vcd.do gui.do subsystem.bfm; do
             if [ -e project/simulation/$do ]; then
               sed "s/^/# $do: /" project/simulation/$do >>calls.log
             fi
@@ -404,9 +626,9 @@
     run=${lib.getExe (mkRunner {
       liberoPackage = stubLibero;
       vault =
-        if cores == []
-        then null
-        else stubVault;
+        if usesVault
+        then stubVault
+        else null;
       simulators = stubSimulators;
     })}
     export STUB_STATE=$PWD/state XDG_RUNTIME_DIR=$PWD LIBERO_RETRY_DELAY=0

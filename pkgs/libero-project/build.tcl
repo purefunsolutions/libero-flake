@@ -8,7 +8,8 @@
 #
 # The project is created in ./project and the programming files are
 # exported to ./export. Everything design specific comes from params.tcl;
-# the family script provides export_programming.
+# the family script provides export_programming. IP cores and a
+# SmartFusion 2 MSS are made before the HDL that instantiates them is read.
 #
 # With LIBERO_SIMULATE set to presynth, postsynth or postlayout, it runs
 # the testbench LIBERO_TESTBENCH, one of params.tcl's testbenches, at that
@@ -54,6 +55,31 @@ proc imported_files {kind} {
     return $paths
 }
 
+# The eNVM clients in the configuration file of the MSS's eNVM, as Libero
+# writes it: one data storage client per memory file of the bundle's envm
+# directory, at its base address (bytes, in decimal: Libero reads 0x100 as
+# 0), locked there.
+proc write_envm_cfg {path} {
+    global bundle envm_clients
+    set f [open $path w]
+    foreach client $envm_clients {
+        lassign $client name file format base_address words word_size simulation
+        puts $f "nvm_set_data_storage_client \\"
+        puts $f "    -client_name [list $name] \\"
+        puts $f "    -number_of_words $words \\"
+        puts $f "    -word_size $word_size \\"
+        puts $f "    -use_for_simulation $simulation \\"
+        puts $f "    -content_type MEMORY_FILE \\"
+        puts $f "    -memory_file_format $format \\"
+        puts $f "    -memory_file [list [file join $bundle envm $file]] \\"
+        puts $f "    -base_address $base_address \\"
+        puts $f "    -reprogram 1 \\"
+        puts $f "    -use_as_rom 0 \\"
+        puts $f "    -lock_address 1"
+    }
+    close $f
+}
+
 proc organize_constraints {tool kinds} {
     global root derived
     set args {}
@@ -97,7 +123,7 @@ proc gui_do {dir tb} {
 # Runs a testbench at a stage. Libero first synthesizes, and places and
 # routes, as far as the stage needs.
 proc simulate {stage tb} {
-    global testbench files root project_dir
+    global testbench files root project_dir mss
     set tools [dict create presynth SIM_PRESYNTH postsynth SIM_POSTSYNTH postlayout SIM_POSTLAYOUT]
     if {![dict exists $tools $stage]} {
         error "mkLiberoProject: unknown simulation stage '$stage' (presynth, postsynth or postlayout)"
@@ -130,6 +156,22 @@ proc simulate {stage tb} {
         }
         close $f
         set vsim_options [list -do [file tail $vcd]]
+    }
+
+    # The MSS's simulation model runs a bus functional model of the
+    # Cortex-M3, even with the M3 held in reset, and the do file first
+    # compiles its script: test.bfm, whose user.bfm calls subsystem_init.
+    # Libero appends that procedure to an existing subsystem.bfm (the
+    # System Builder writes one), but leaves a new one empty, and the
+    # compilation fails. So one exists before Libero runs the simulation.
+    if {[llength $mss]} {
+        set bfm [file join $project_dir simulation subsystem.bfm]
+        if {![file exists $bfm]} {
+            file mkdir [file dirname $bfm]
+            set f [open $bfm w]
+            puts $f "# mkLiberoProject: Libero adds subsystem_init below."
+            close $f
+        }
     }
 
     set_modelsim_options \
@@ -168,17 +210,44 @@ new_project \
 # IP cores from Libero's catalog, configured and generated into the project
 # before the HDL that instantiates them is read. They come from the vault at
 # LIBERO_VAULT (the runner's writable copy of libero-megavault), never from
-# the network.
-if {[llength $cores]} {
+# the network. So does the MSS.
+if {[llength $cores] || [llength $mss]} {
     if {![info exists ::env(LIBERO_VAULT)]} {
-        error "mkLiberoProject: the design uses IP cores, set LIBERO_VAULT to a vault"
+        error "mkLiberoProject: the design uses IP cores or the MSS, set LIBERO_VAULT to a vault"
     }
     change_vault_location -location $::env(LIBERO_VAULT)
-    foreach core $cores {
-        lassign $core vlnv name core_params
-        create_and_configure_core -core_vlnv $vlnv -component_name $name -params $core_params
-        generate_component -component_name $name
+}
+foreach core $cores {
+    lassign $core vlnv name core_params
+    create_and_configure_core -core_vlnv $vlnv -component_name $name -params $core_params
+    generate_component -component_name $name
+}
+
+# The SmartFusion 2 microcontroller subsystem (MSS) as a component of its
+# own, without the System Builder, so that the HDL instantiates it: made
+# with its default configuration, then changed instance by instance, as
+# Libero's export of an MSS component (export_component_to_tcl) does it.
+if {[llength $mss]} {
+    lassign $mss mss_name mss_vlnv mss_disabled mss_enabled mss_instances
+    create_and_configure_core -core_vlnv $mss_vlnv -component_name $mss_name -params {}
+    foreach instance $mss_disabled {
+        mss_disable_instance -component_name $mss_name -instance_name $instance
     }
+    foreach instance $mss_enabled {
+        mss_enable_instance -component_name $mss_name -instance_name $instance
+    }
+    foreach {instance instance_params} $mss_instances {
+        mss_configure_instance -component_name $mss_name -instance_name $instance \
+            -params $instance_params
+        mss_save_instance_config -component_name $mss_name -instance_name $instance
+    }
+    if {[llength $envm_clients]} {
+        file mkdir $project_dir
+        set envm_cfg [file join $project_dir envm.cfg]
+        write_envm_cfg $envm_cfg
+        mss_configure_envm -component_name $mss_name -cfg_file $envm_cfg
+    }
+    generate_component -component_name $mss_name
 }
 
 foreach f [bundle_files hdl] {
@@ -199,9 +268,9 @@ build_design_hierarchy
 set_root -module $root
 
 # The cores' clock constraints (CCC outputs, oscillators), which Libero
-# derives from the cores' own constraint files.
+# derives from the cores' own constraint files, and the MSS's.
 set derived {}
-if {[llength $cores]} {
+if {[llength $cores] || [llength $mss]} {
     derive_constraints_sdc
     set derived [glob -nocomplain -directory [file join $project_dir constraint] *_derived_constraints.sdc]
 }
