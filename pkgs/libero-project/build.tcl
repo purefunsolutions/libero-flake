@@ -19,6 +19,10 @@
 # LIBERO_SIMULATION_VCD is "testbench", of every signal if it is "all".
 # With LIBERO_SIMULATION_GUI set, it only prepares the simulation, and
 # writes gui.do there to run it in the simulator's GUI.
+#
+# With LIBERO_UPDATE_ENVM set, it opens the project an earlier build left
+# in ./project instead, puts the bundle's eNVM files into it (UPDATE_ENVM)
+# and exports the programming files again, without synthesis or layout.
 set bundle [file dirname [file dirname [file normalize [info script]]]]
 source [file join $bundle tcl params.tcl]
 source [file join $bundle tcl family $project(family_script)]
@@ -58,12 +62,21 @@ proc imported_files {kind} {
 # The eNVM clients in the configuration file of the MSS's eNVM, as Libero
 # writes it: one data storage client per memory file of the bundle's envm
 # directory, at its base address (bytes, in decimal: Libero reads 0x100 as
-# 0), locked there.
-proc write_envm_cfg {path} {
+# 0), locked there. With update, as UPDATE_ENVM takes changes: the memory
+# files only, the one thing the runner lets change.
+proc write_envm_cfg {path {update 0}} {
     global bundle envm_clients
     set f [open $path w]
     foreach client $envm_clients {
         lassign $client name file format base_address words word_size simulation
+        if {$update} {
+            puts $f "nvm_update_storage_client \\"
+            puts $f "    -client_name [list $name] \\"
+            puts $f "    -content_type MEMORY_FILE \\"
+            puts $f "    -memory_file_format $format \\"
+            puts $f "    -memory_file [list [file join $bundle envm $file]]"
+            continue
+        }
         puts $f "nvm_set_data_storage_client \\"
         puts $f "    -client_name [list $name] \\"
         puts $f "    -number_of_words $words \\"
@@ -191,6 +204,20 @@ proc simulate {stage tb} {
     if {$gui} {
         gui_do [file join $project_dir simulation] $tb
     }
+}
+
+# The eNVM's content of a kept build replaced: UPDATE_ENVM reads the new
+# memory files, and the export generates the eNVM's programming data from
+# them again.
+if {[info exists ::env(LIBERO_UPDATE_ENVM)]} {
+    open_project -file [file join $project_dir $project(name).prjx]
+    set envm_update [file join $project_dir envm_update.cfg]
+    write_envm_cfg $envm_update 1
+    run_tool -name UPDATE_ENVM -script $envm_update
+    file mkdir $export_dir
+    export_programming $project(name) $export_dir $export(formats) $export(components)
+    save_project
+    return
 }
 
 new_project \

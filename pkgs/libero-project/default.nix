@@ -505,11 +505,11 @@
     '';
 
   # The Tcl flow with every Libero command replaced by a stub that prints
-  # its arguments: the build, then each testbench before synthesis without
-  # a VCD, and the first after synthesis with its signals in one and after
-  # place and route in the GUI with every signal in one, with the files
-  # the flow writes for Libero: the eNVM configuration and the do and BFM
-  # files.
+  # its arguments: the build, with eNVM clients an update of them, then
+  # each testbench before synthesis without a VCD, and the first after
+  # synthesis with its signals in one and after place and route in the GUI
+  # with every signal in one, with the files the flow writes for Libero:
+  # the eNVM configurations and the do and BFM files.
   dryRun =
     runCommand "${pname}-libero-calls" {
       nativeBuildInputs = [tcl];
@@ -521,6 +521,11 @@
       if [ -e project/envm.cfg ]; then
         sed "s/^/# envm.cfg: /" project/envm.cfg >>calls.log
       fi
+      ${lib.optionalString (envmClients != []) ''
+        echo "# LIBERO_UPDATE_ENVM=1" >>calls.log
+        LIBERO_UPDATE_ENVM=1 tclsh ${./tests/libero-stub.tcl} ${bundle}/tcl/build.tcl >>calls.log
+        sed "s/^/# envm_update.cfg: /" project/envm_update.cfg >>calls.log
+      ''}
       ${lib.optionalString (testbenches != []) ''
         export LIBERO_SIMULATOR=/simulator/bin/vsim LIBERO_SIMULATOR_TOOL="QuestaSim ME"
         for run in ${lib.escapeShellArgs (map (name: "presynth LIBERO_TESTBENCH=${name}") testbenchNames
@@ -563,6 +568,7 @@
           if vault == null
           then ""
           else "${vault}";
+        ENVM_CLIENTS = toString (map (c: c.name) envmClients);
         TESTBENCHES = lib.concatMapStringsSep "\n" (tb: "${tb.name}|${tb.top}") testbenches;
         LIBERO_FHS =
           if liberoPackage ? fhs
@@ -664,6 +670,28 @@
     test ! -e failed
 
     expect 2 env STUB_SCENARIO=ok $run --gui -o gui-without-simulate
+    ${
+      if envmClients == []
+      then ''
+        mkdir kept
+        expect 2 env STUB_SCENARIO=ok $run --update-envm kept -o no-envm
+      ''
+      else ''
+        # The eNVM files of a kept build replaced, which only a finished
+        # build of the same design allows.
+        expect 0 env STUB_SCENARIO=ok $run -o kept --keep-work 2>kept.log
+        work=$(sed -n 's/^${pname}: work directory kept: //p' kept.log)
+        test -f "$work/design.sha256"
+        expect 0 env STUB_SCENARIO=ok $run --update-envm "$work" -o updated
+        test -f updated/${params."project(name)"}.dat
+        test "$(cat state/update)" = "$work/run"
+        grep -qx "update: the eNVM files of $work" updated/manifest.txt
+        expect 2 env STUB_SCENARIO=ok $run --update-envm "$work" --simulate -o both
+        expect 2 env STUB_SCENARIO=ok $run --update-envm nonesuch -o not-kept
+        echo other >"$work/design.sha256"
+        expect 2 env STUB_SCENARIO=ok $run --update-envm "$work" -o changed
+      ''
+    }
     ${
       if testbenches == []
       then ''

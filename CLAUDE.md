@@ -212,6 +212,17 @@ nix flake check --all-systems --no-update-lock-file &&
     `** Error`/`** Fatal` in the log, or Clash's Verilog `outputVerifier`
     line (`$display` and `$finish`, which the simulator doesn't count; its
     VHDL uses `assert`);
+  - with `--update-envm WORK`, for designs with eNVM clients, works in the
+    work directory of a build kept with `--keep-work`: it replaces the
+    bundle's copy there with the design's, and `build.tcl`
+    (`LIBERO_UPDATE_ENVM`) opens the kept project, runs `UPDATE_ENVM` with
+    an `nvm_update_storage_client` per client and exports the programming
+    files again. A finished build leaves `design.sha256` in its work
+    directory, a digest of the bundle without `envm/`; an update needs it
+    to match, so nothing but the eNVM files' contents may change (exit 2
+    otherwise). `hello-fpga-mss`: 53 s instead of five minutes, the
+    fabric's digest unchanged and the eNVM's new. On the kit, LED1 lights
+    with another seed's content, and LED3 with a wrong hash;
   - is tested with `tests/libero-stub.sh` standing in for `libero`, and is
     null until a `libero` package is in scope.
 

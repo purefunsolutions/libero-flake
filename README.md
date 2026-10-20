@@ -223,6 +223,16 @@ requested programming file was exported. The free license has a single
 seat: runs on one host take turns, and while the seat is in use elsewhere
 the runner retries with backoff.
 
+A design with eNVM clients gets new eNVM content without synthesis or
+place and route: keep a build's work directory with `--keep-work`, change
+nothing but the eNVM files' contents, and give the directory to the
+runner. It refuses a design that changed in anything else.
+
+```sh
+nix run .#<design> -- --keep-work    # prints the work directory
+nix run .#<design> -- --update-envm /tmp/<design>.XXXXXX -o out/<design>-update
+```
+
 ### Simulating
 
 A design's testbenches (`testbenches` in `mkLiberoProject`) are simulated

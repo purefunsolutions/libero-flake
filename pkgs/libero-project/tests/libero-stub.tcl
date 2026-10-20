@@ -21,6 +21,7 @@ foreach command {
     mss_enable_instance
     mss_save_instance_config
     new_project
+    open_project
     organize_tool_files
     run_tool
     save_project

@@ -5,18 +5,25 @@
 # Runs a mkLiberoProject bundle with Libero, outside the Nix sandbox: the
 # license server is reachable from here, not from a build. Body of a
 # writeShellApplication, which sets BUNDLE, NAME, PROJECT, EXPORTS, VAULT
-# (the IP cores, if the design uses any), TESTBENCHES (name|top module,
-# one per line), SIMULATORS (name|vsim|Libero tool, one per line) and
-# LIBERO_FHS (what runs a program in Libero's FHS environment).
+# (the IP cores and the MSS, if the design uses any), ENVM_CLIENTS (the
+# names of its eNVM clients), TESTBENCHES (name|top module, one per line),
+# SIMULATORS (name|vsim|Libero tool, one per line) and LIBERO_FHS (what
+# runs a program in Libero's FHS environment).
 
 usage() {
   cat <<EOF
 usage: $NAME [-o DIR] [--force] [--keep-work] [--retries N]
+       $NAME --update-envm WORK [-o DIR] [--force] [--retries N]
        $NAME --simulate[=STAGE] [--testbench NAME] [--simulator NAME] [--gui]
              [--vcd | --vcd-all] [...]
 
 Builds $NAME with Libero and writes the programming files, reports and
 logs to DIR (default: ./out/$NAME).
+
+With --update-envm, puts the design's eNVM files into the Libero project
+of an earlier build kept with --keep-work, in its work directory WORK, and
+exports the programming files again, without synthesis or layout. The
+design may differ from that build's only in what its eNVM files hold.
 
 With --simulate, runs a testbench instead, at STAGE: presynth (the HDL,
 the default), postsynth (the synthesized netlist) or postlayout (the
@@ -27,6 +34,7 @@ Libero's logs go to DIR, also when the testbench fails; by default to
   -o, --output DIR    output directory
   --force             replace DIR if it exists
   --keep-work         keep the Libero work directory
+  --update-envm WORK  update the eNVM files of a kept build
   --retries N         attempts while the license seat is busy (default: 8)
   --simulate[=STAGE]  run a testbench instead of building
   --testbench NAME    one of: $(names "$TESTBENCHES")
@@ -86,6 +94,7 @@ testbench=
 simulator=
 gui=0
 vcd=
+update=
 while [ $# -gt 0 ]; do
   case $1 in
   -o | --output)
@@ -94,6 +103,10 @@ while [ $# -gt 0 ]; do
     ;;
   --force) force=1 ;;
   --keep-work) keep_work=1 ;;
+  --update-envm)
+    update=${2:?}
+    shift
+    ;;
   --retries)
     retries=${2:?}
     shift
@@ -156,6 +169,32 @@ elif [ -n "$testbench" ] || [ -n "$simulator" ] || [ "$gui" = 1 ] || [ -n "$vcd"
 fi
 out=${out:-./out/$NAME}
 
+# The design as a kept build's project knows it: every file of the bundle
+# by its content, but the eNVM files, which --update-envm may change.
+design_digest() { # bundle
+  (cd "$1" && find . -type f ! -path './envm/*' -print0 | LC_ALL=C sort -z |
+    xargs -0 sha256sum) | sha256sum | cut -d ' ' -f 1
+}
+
+if [ -n "$update" ]; then
+  if [ -n "$stage" ]; then
+    echo "$NAME: --update-envm and --simulate don't go together" >&2
+    exit 2
+  fi
+  if [ -z "${ENVM_CLIENTS:-}" ]; then
+    echo "$NAME: the design has no eNVM clients" >&2
+    exit 2
+  fi
+  if [ ! -f "$update/design.sha256" ] || [ ! -d "$update/run/project" ]; then
+    echo "$NAME: $update is not the work directory of a build kept with --keep-work" >&2
+    exit 2
+  fi
+  if [ "$(cat "$update/design.sha256")" != "$(design_digest "$BUNDLE")" ]; then
+    echo "$NAME: the design changed beyond its eNVM files since $update was built; build it again" >&2
+    exit 2
+  fi
+fi
+
 if [ -z "${LM_LICENSE_FILE:-}" ]; then
   echo "$NAME: LM_LICENSE_FILE is not set. Point it at your license server," >&2
   echo "e.g. LM_LICENSE_FILE=1702@licenses.example.org (the NixOS module" >&2
@@ -179,9 +218,16 @@ esac
 
 # One Libero at a time on this host: the free license has a single seat.
 lock=${XDG_RUNTIME_DIR:-/tmp}/libero-flake.lock
-work=$(mktemp -d "${TMPDIR:-/tmp}/$NAME.XXXXXX")
+# An update works in the kept build's directory, and keeps it.
+if [ -n "$update" ]; then
+  work=$(CDPATH='' cd -- "$update" && pwd)
+else
+  work=$(mktemp -d "${TMPDIR:-/tmp}/$NAME.XXXXXX")
+fi
 cleanup() {
-  if [ "$keep_work" = 1 ]; then
+  if [ -n "$update" ]; then
+    :
+  elif [ "$keep_work" = 1 ]; then
     echo "$NAME: work directory kept: $work" >&2
   else
     rm -rf "$work"
@@ -189,9 +235,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The lock, before the work directory changes: an update changes a kept
+# one, which another update may be using.
+exec 9>"$lock"
+if ! flock -n 9; then
+  echo "$NAME: waiting for another Libero run on this host ($lock)" >&2
+  flock 9
+fi
+
+# The kept project refers to the bundle's files: an update replaces them.
+rm -rf "$work/bundle"
 cp -R "$BUNDLE" "$work/bundle"
 chmod -R u+w "$work/bundle"
-mkdir "$work/run" "$work/home" "$work/tmp"
+mkdir -p "$work/run" "$work/home" "$work/tmp"
 cd "$work/run" || exit
 
 # The simulator's GUI finds the X server's cookie through HOME, which
@@ -210,9 +266,15 @@ export XDG_DATA_HOME=$HOME/.local/share XDG_STATE_HOME=$HOME/.local/state
 # real directories with symlinks to the store's files is writable, takes a
 # second and no space.
 if [ -n "${VAULT:-}" ]; then
-  cp -rs "$VAULT" "$work/vault"
-  chmod -R u+w "$work/vault"
+  if [ ! -d "$work/vault" ]; then
+    cp -rs "$VAULT" "$work/vault"
+    chmod -R u+w "$work/vault"
+  fi
   export LIBERO_VAULT=$work/vault
+fi
+
+if [ -n "$update" ]; then
+  export LIBERO_UPDATE_ENVM=1
 fi
 
 # What build.tcl simulates, and with which simulator.
@@ -225,12 +287,6 @@ if [ -n "$stage" ]; then
   if [ -n "$vcd" ]; then
     export LIBERO_SIMULATION_VCD=$vcd
   fi
-fi
-
-exec 9>"$lock"
-if ! flock -n 9; then
-  echo "$NAME: waiting for another Libero run on this host ($lock)" >&2
-  flock 9
 fi
 
 exported() {
@@ -254,7 +310,10 @@ log_matches() {
 attempt=1
 delay=${LIBERO_RETRY_DELAY:-30}
 while :; do
-  rm -rf project export libero.log stdout.log
+  rm -rf export libero.log stdout.log
+  if [ -z "$update" ]; then
+    rm -rf project
+  fi
   echo "$NAME: running Libero (attempt $attempt)" >&2
   status=0
   libero "SCRIPT:$work/bundle/tcl/build.tcl" "LOGFILE:$work/run/libero.log" \
@@ -301,6 +360,11 @@ while :; do
   attempt=$((attempt + 1))
 done
 
+# What --update-envm checks a kept build against.
+if [ -z "$stage" ] && [ -z "$update" ]; then
+  design_digest "$BUNDLE" >"$work/design.sha256"
+fi
+
 # The GUI: Libero prepared the simulation (build.tcl), and gui.do runs it in
 # the simulator's GUI, in Libero's environment. Its log replaces Libero's.
 if [ "$gui" = 1 ]; then
@@ -343,6 +407,9 @@ done
     echo "testbench: $testbench ($testbench_top)"
     echo "simulation: $stage"
     echo "simulator: $simulator ($vsim)"
+  fi
+  if [ -n "$update" ]; then
+    echo "update: the eNVM files of $work"
   fi
   echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "attempts: $attempt"

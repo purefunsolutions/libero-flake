@@ -41,6 +41,17 @@ save_project
 # envm.cfg:     -reprogram 1 \
 # envm.cfg:     -use_as_rom 0 \
 # envm.cfg:     -lock_address 1
+# LIBERO_UPDATE_ENVM=1
+open_project -file @work@/project/libero_project_example.prjx
+run_tool -name UPDATE_ENVM -script @work@/project/envm_update.cfg
+export_bitstream_file -file_name libero_project_example -export_dir @work@/export -format {DAT STP} -trusted_facility_file 1 -trusted_facility_file_components {FABRIC ENVM}
+export_prog_job -job_file_name libero_project_example -export_dir @work@/export -bitstream_file_type TRUSTED_FACILITY -bitstream_file_components {FABRIC ENVM}
+save_project
+# envm_update.cfg: nvm_update_storage_client \
+# envm_update.cfg:     -client_name data \
+# envm_update.cfg:     -content_type MEMORY_FILE \
+# envm_update.cfg:     -memory_file_format INTELHEX \
+# envm_update.cfg:     -memory_file @bundle@/envm/data.hex
 # LIBERO_SIMULATE=presynth LIBERO_TESTBENCH=example
 new_project -location @work@/project -name libero_project_example -project_description {} -block_mode 0 -hdl VERILOG -family SmartFusion2 -die M2S010 -package {256 VF} -speed -1 -die_voltage 1.2 -part_range COM -use_enhanced_constraint_flow 1
 change_vault_location -location /vault

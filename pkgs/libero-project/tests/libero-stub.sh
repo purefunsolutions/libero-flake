@@ -6,8 +6,9 @@
 # behaviour: ok; busy-twice (the license seat is busy twice, then ok);
 # fail; for simulations also testbench-error and clash-mismatch. It
 # exports a file for each of the runner's EXPORTS, or simulates: records
-# what in $STUB_STATE/simulation and writes the simulator's log. It counts
-# its calls in $STUB_STATE/calls.
+# what in $STUB_STATE/simulation and writes the simulator's log. Updating
+# the eNVM of a kept build, it records where in $STUB_STATE/update. It
+# counts its calls in $STUB_STATE/calls.
 
 script=
 log=
@@ -64,6 +65,12 @@ if [ -n "${LIBERO_SIMULATE:-}" ]; then
   fi
   echo "ok" >"$log"
   exit 0
+fi
+
+# The eNVM's content into the project a build left here.
+if [ -n "${LIBERO_UPDATE_ENVM:-}" ]; then
+  test -d project
+  echo "$PWD" >"$STUB_STATE/update"
 fi
 
 mkdir -p export project/designer/top
