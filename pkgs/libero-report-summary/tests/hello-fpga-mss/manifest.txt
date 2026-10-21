@@ -1,0 +1,5 @@
+project: hello_fpga_mss
+bundle: /nix/store/61m8b9mvz1xm67k98nnqn88hs4yqgc18-hello-fpga-mss-libero-project-0
+libero: /nix/store/wvsf6z3wmch4gnmgxkl4bz88lhv92vb6-libero-2026.1/bin/libero
+date: 2026-10-20T19:27:55Z
+attempts: 1

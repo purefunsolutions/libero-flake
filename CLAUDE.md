@@ -225,6 +225,13 @@ nix flake check --all-systems --no-update-lock-file &&
     with another seed's content, and LED3 with a wrong hash;
   - is tested with `tests/libero-stub.sh` standing in for `libero`, and is
     null until a `libero` package is in scope.
+- `pkgs/libero-report-summary`: a runner output directory's resources
+  (`reports/<top>_compile_netlist_resources.rpt`: 4LUT, DFF, RAM1K18,
+  RAM64x18, MACC, the interface logic's 4LUTs) and SmartTime's worst setup
+  slack per clock (`reports/max_report.json`, `Check Type` Setup), as a
+  Markdown row or JSON; the design's name from `manifest.txt`'s bundle.
+  Python, no Libero needed; in the overlay. Its check `golden` runs it on
+  two designs' reports, trimmed to a few paths, in a shuffled order.
 
 ## Libero
 

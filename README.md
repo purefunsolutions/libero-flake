@@ -233,6 +233,18 @@ nix run .#<design> -- --keep-work    # prints the work directory
 nix run .#<design> -- --update-envm /tmp/<design>.XXXXXX -o out/<design>-update
 ```
 
+`libero-report-summary` reads a build's reports and prints what it used of
+the device and its worst setup slack, a Markdown table row (`--json` for
+everything):
+
+```sh
+$ nix run .#libero-report-summary -- out/hello-fpga-mss
+| hello-fpga-mss | 136 | 74 | 0 | 0 | 0 | 50 MHz | 14.931 ns | 197.3 MHz |
+```
+
+The columns: design, 4LUT, DFF, RAM1K18, RAM64x18, MACC, clock, worst
+setup slack and the clock's fmax at that slack.
+
 ### Simulating
 
 A design's testbenches (`testbenches` in `mkLiberoProject`) are simulated

@@ -1,0 +1,175 @@
+Resource Report
+Microchip Technology Inc. - Microchip Libero Software Release 2026.1 (Version 2026.1.0.17)
+Date: Tue Oct 20 14:22:17 2026
+
+Device Selection
++--------------------------------+----------------+
+| Family                         | SmartFusion2   |
+| Device                         | M2S010         |
+| Package                        | 256 VF         |
+| Speed Grade                    | -1             |
+| Temp                           | 0:25:85        |
+| Voltage                        | 1.26:1.20:1.14 |
+| Core Voltage                   | 1.2V           |
+| Ramp Rate                      | 100ms Minimum  |
+| System Controller Suspend Mode | No             |
+| PLL Supply Voltage             | 2.5V           |
+| Default I/O technology         | LVCMOS 2.5V    |
+| Restrict Probe Pins            | Yes            |
+| Restrict SPI Pins              | No             |
++--------------------------------+----------------+
+
+Source Files
++---------+-----------------------------------------------------------------------+
+| Topcell | nixos_logo                                                            |
+| Format  | Verilog                                                               |
+| Source  | /tmp/hello-fpga-nixos-logo.XXXXXX/run/project/synthesis/nixos_logo.vm |
++---------+-----------------------------------------------------------------------+
+
+Options
++----------------------------------------------------+-------+
+| Enable Single Event Transient mitigation           | false |
+| Enable Design Separation Methodology               | false |
+| Limit the number of high fanout nets to display to | 10    |
++----------------------------------------------------+-------+
+
+Resource Usage
++---------------------------+------+-------+------------+
+| Type                      | Used | Total | Percentage |
++---------------------------+------+-------+------------+
+| 4LUT                      | 2475 | 12084 | 20.48      |
+| DFF                       | 4133 | 12084 | 34.20      |
+| I/O Register              | 0    | 414   | 0.00       |
+| User I/O                  | 17   | 138   | 12.32      |
+| -- Single-ended I/O       | 17   | 138   | 12.32      |
+| -- Differential I/O Pairs | 0    | 65    | 0.00       |
+| RAM64x18                  | 0    | 22    | 0.00       |
+| RAM1K18                   | 0    | 21    | 0.00       |
+| MACC                      | 9    | 22    | 40.91      |
+| Chip Globals              | 1    | 8     | 12.50      |
+| CCC                       | 0    | 2     | 0.00       |
+| RCOSC_25_50MHZ            | 1    | 1     | 100.00     |
+| RCOSC_1MHZ                | 0    | 1     | 0.00       |
+| XTLOSC                    | 0    | 1     | 0.00       |
+| MSS                       | 0    | 1     | 0.00       |
++---------------------------+------+-------+------------+
+
+Detailed Logic Resource Usage
++--------------------------+------+------+
+| Type                     | 4LUT | DFF  |
++--------------------------+------+------+
+| Fabric Logic             | 2151 | 3809 |
+| RAM64x18 Interface Logic | 0    | 0    |
+| RAM1K18 Interface Logic  | 0    | 0    |
+| MACC Interface Logic     | 324  | 324  |
+| Total Used               | 2475 | 4133 |
++--------------------------+------+------+
+
+Detailed Carry Chains Resource Usage
++--------+------+
+| Length | Used |
+| 2      | 38   |
+| 5      | 5    |
+| 10     | 2    |
+| 13     | 1    |
+| 15     | 2    |
+| 17     | 3    |
+| 19     | 3    |
+| 22     | 10   |
+| 23     | 8    |
+| Total  | 72   |
++--------+------+
+
+Detailed MACC Resource Usage
++--------+------+
+| Length | Used |
+| 1      | 5    |
+| 2      | 2    |
+| Total  | 7    |
++--------+------+
+
+I/O Function
++-------------------------------+--------------+-------------+-----------------+
+| Type                          | w/o register | w/ register | w/ DDR register |
++-------------------------------+--------------+-------------+-----------------+
+| Input I/O                     | 1            | 0           | 0               |
+| Output I/O                    | 16           | 0           | 0               |
+| Bidirectional I/O             | 0            | 0           | 0               |
+| Differential Input I/O Pairs  | 0            | 0           | 0               |
+| Differential Output I/O Pairs | 0            | 0           | 0               |
++-------------------------------+--------------+-------------+-----------------+
+
+I/O Technology
++--------------+--------+------+-------+--------+---------------+
+| I/O Standard | Vddi   | Vref | Input | Output | Bidirectional |
++--------------+--------+------+-------+--------+---------------+
+| LVCMOS25     |  2.50v |  N/A |  1    |  16    |  0            |
++--------------+--------+------+-------+--------+---------------+
+
+Nets assigned to chip global resources
++--------+---------+------------------------+
+| Fanout | Type    | Name                   |
++--------+---------+------------------------+
+| 3821   | INT_NET | Net   : clk            |
+|        |         | Driver: clkint/U0_RGB1 |
+|        |         | Source: NETLIST        |
++--------+---------+------------------------+
+
+Nets assigned to row global resources
++--------+------+------+
+| Fanout | Type | Name |
++--------+------+------+
++--------+------+------+
+
+High fanout nets
++--------+---------+--------------------------------------------------+
+| Fanout | Type    | Name                                             |
++--------+---------+--------------------------------------------------+
+| 2431   | INT_NET | Net   : core/N_2984_i                            |
+|        |         | Driver: core/c$app_arg                           |
+| 239    | INT_NET | Net   : core/result_17                           |
+|        |         | Driver: core/c$rightOf_app_arg_133_92_.result_17 |
+| 178    | INT_NET | Net   : core/CO0                                 |
+|        |         | Driver: core/result_19[0]                        |
+| 176    | INT_NET | Net   : core/result_19_Z[1]                      |
+|        |         | Driver: core/result_19[1]                        |
+| 173    | INT_NET | Net   : core/result_19_Z[2]                      |
+|        |         | Driver: core/result_19[2]                        |
+| 160    | INT_NET | Net   : core/CO0_0                               |
+|        |         | Driver: core/work[4]                             |
+| 138    | INT_NET | Net   : core/c_rst_0_i                           |
+|        |         | Driver: core/c$rst_0                             |
+| 132    | INT_NET | Net   : core/result_19_RNI97SDA_0_Z[3]           |
+|        |         | Driver: core/result_19_RNI97SDA_0[3]             |
+| 132    | INT_NET | Net   : core/result_19_RNI3UKA9_Z[3]             |
+|        |         | Driver: core/result_19_RNI3UKA9[3]               |
+| 132    | INT_NET | Net   : core/result_19_RNIVTKA9_Z[3]             |
+|        |         | Driver: core/result_19_RNIVTKA9[3]               |
++--------+---------+--------------------------------------------------+
+
+High fanout nets (through buffer trees)
++--------+---------+--------------------------------------------------+
+| Fanout | Type    | Name                                             |
++--------+---------+--------------------------------------------------+
+| 2431   | INT_NET | Net   : core/N_2984_i                            |
+|        |         | Driver: core/c$app_arg                           |
+| 239    | INT_NET | Net   : core/result_17                           |
+|        |         | Driver: core/c$rightOf_app_arg_133_92_.result_17 |
+| 178    | INT_NET | Net   : core/CO0                                 |
+|        |         | Driver: core/result_19[0]                        |
+| 176    | INT_NET | Net   : core/result_19_Z[1]                      |
+|        |         | Driver: core/result_19[1]                        |
+| 173    | INT_NET | Net   : core/result_19_Z[2]                      |
+|        |         | Driver: core/result_19[2]                        |
+| 160    | INT_NET | Net   : core/CO0_0                               |
+|        |         | Driver: core/work[4]                             |
+| 138    | INT_NET | Net   : core/c_rst_0_i                           |
+|        |         | Driver: core/c$rst_0                             |
+| 132    | INT_NET | Net   : core/result_19_RNI97SDA_0_Z[3]           |
+|        |         | Driver: core/result_19_RNI97SDA_0[3]             |
+| 132    | INT_NET | Net   : core/result_19_RNI3UKA9_Z[3]             |
+|        |         | Driver: core/result_19_RNI3UKA9[3]               |
+| 132    | INT_NET | Net   : core/result_19_RNIVTKA9_Z[3]             |
+|        |         | Driver: core/result_19_RNIVTKA9[3]               |
++--------+---------+--------------------------------------------------+
+
