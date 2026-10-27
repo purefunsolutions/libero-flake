@@ -21,6 +21,7 @@ derive_constraints_sdc
 organize_tool_files -tool SYNTHESIZE -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool PLACEROUTE -file @work@/project/constraint/io/example.pdc -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool VERIFYTIMING -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
+configure_tool -name PLACEROUTE -params EFFORT_LEVEL:true
 save_project
 run_tool -name SYNTHESIZE
 run_tool -name PLACEROUTE
@@ -77,6 +78,7 @@ derive_constraints_sdc
 organize_tool_files -tool SYNTHESIZE -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool PLACEROUTE -file @work@/project/constraint/io/example.pdc -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool VERIFYTIMING -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
+configure_tool -name PLACEROUTE -params EFFORT_LEVEL:true
 save_project
 add_profile -name mkLiberoProject -type simulation -tool {QuestaSim ME} -location /simulator/bin/vsim -batch TRUE
 set_modelsim_options -tb_module_name example_tb -tb_top_level_name dut -sim_runtime {1 ms} -dump_vcd 0 -add_vsim_options {}
@@ -110,6 +112,7 @@ derive_constraints_sdc
 organize_tool_files -tool SYNTHESIZE -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool PLACEROUTE -file @work@/project/constraint/io/example.pdc -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool VERIFYTIMING -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
+configure_tool -name PLACEROUTE -params EFFORT_LEVEL:true
 save_project
 add_profile -name mkLiberoProject -type simulation -tool {QuestaSim ME} -location /simulator/bin/vsim -batch TRUE
 set_modelsim_options -tb_module_name other_tb -tb_top_level_name example_0 -sim_runtime -all -dump_vcd 0 -add_vsim_options {}
@@ -143,6 +146,7 @@ derive_constraints_sdc
 organize_tool_files -tool SYNTHESIZE -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool PLACEROUTE -file @work@/project/constraint/io/example.pdc -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool VERIFYTIMING -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
+configure_tool -name PLACEROUTE -params EFFORT_LEVEL:true
 save_project
 add_profile -name mkLiberoProject -type simulation -tool {QuestaSim ME} -location /simulator/bin/vsim -batch TRUE
 set_modelsim_options -tb_module_name example_tb -tb_top_level_name dut -sim_runtime {1 ms} -dump_vcd 0 -add_vsim_options {-do vcd.do}
@@ -178,6 +182,7 @@ derive_constraints_sdc
 organize_tool_files -tool SYNTHESIZE -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool PLACEROUTE -file @work@/project/constraint/io/example.pdc -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool VERIFYTIMING -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
+configure_tool -name PLACEROUTE -params EFFORT_LEVEL:true
 save_project
 add_profile -name mkLiberoProject -type simulation -tool {QuestaSim ME} -location /simulator/bin/vsim -batch TRUE
 set_modelsim_options -tb_module_name example_tb -tb_top_level_name dut -sim_runtime 0ns -dump_vcd 0 -add_vsim_options {-do vcd.do}

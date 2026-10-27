@@ -150,6 +150,16 @@ nix flake check --all-systems --no-update-lock-file &&
     `subsystem_init`. Libero appends that procedure to an existing
     `subsystem.bfm` (the System Builder writes one), but leaves a new one
     empty, and the compilation fails; `simulate` seeds one;
+  - the tools' settings (`toolParams`: `{ TOOL = { KEY = VALUE; }; }` for
+    SYNTHESIZE, PLACEROUTE, VERIFYTIMING and GENERATEPROGRAMMINGDATA):
+    `configure_tool -name TOOL` with a `-params KEY:VALUE` each, after the
+    constraints are organized and before any tool runs, so simulations
+    after synthesis or layout get them too. Libero's help names the
+    parameters ("Tcl Commands", each tool's `configure_tool` section).
+    PLACEROUTE's `EFFORT_LEVEL`, high-effort layout, is off by default.
+    Checked: known tools, keys and values as the cores' parameters; Libero
+    refuses keys it doesn't know (`configure_tool` fails, before any tool
+    runs);
   - testbenches (`testbenches`: a list of `{ name, hdl, top, ... }`, the
     first the runner's default; files in `testbench/<name>/`). When
     `LIBERO_SIMULATE` names a stage, only the one `LIBERO_TESTBENCH`

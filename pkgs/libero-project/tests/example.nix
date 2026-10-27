@@ -48,6 +48,7 @@ mkLiberoProject {
       create_clock -name clk -period 20 [get_ports clk]
     '')
   ];
+  toolParams.PLACEROUTE.EFFORT_LEVEL = true;
   testbenches = [
     {
       name = "example";

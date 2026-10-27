@@ -9,6 +9,7 @@ foreach command {
     add_profile
     build_design_hierarchy
     change_vault_location
+    configure_tool
     create_and_configure_core
     derive_constraints_sdc
     export_bitstream_file

@@ -197,6 +197,14 @@ With eNVM clients, the programming files program the eNVM as well as the
 fabric. Libero's usual way to the MSS, the System Builder, is left out: it
 can't hold the Cortex-M3 in reset while the fabric uses the MSS.
 
+Libero's tools run with their defaults but for what `toolParams` sets,
+their `configure_tool` parameters as Libero's help names them ("Tcl
+Commands"):
+
+```nix
+toolParams.PLACEROUTE.EFFORT_LEVEL = true; # high-effort layout
+```
+
 Each bundle comes with these tests:
 
 - a dry run of its Tcl with every Libero command stubbed out, building

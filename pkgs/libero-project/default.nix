@@ -33,6 +33,9 @@
 #         words = 1024;
 #       } ];
 #     };
+#     toolParams = {                     # configure_tool's settings
+#       PLACEROUTE.EFFORT_LEVEL = true;  # high-effort layout
+#     };
 #     testbenches = [ {                  # for the runner's --simulate
 #       name = "chip";                   # --testbench chip; the first is
 #       hdl = [ ./blinky_tb.v ];         # the default. hdl as above, or
@@ -112,6 +115,13 @@
   # baseAddress bytes into the eNVM, a multiple of its 128-byte pages;
   # with useForSimulation in the MSS's simulation model too.
   mss ? null,
+  # The tools' settings: { TOOL = { KEY = VALUE; ... }; } for SYNTHESIZE,
+  # PLACEROUTE, VERIFYTIMING or GENERATEPROGRAMMINGDATA, each KEY:VALUE a
+  # configure_tool parameter as Libero's help names it ("Tcl Commands",
+  # the tool's configure_tool section), set before any of them runs. For
+  # one, { PLACEROUTE.EFFORT_LEVEL = true; }: high-effort layout, off by
+  # default.
+  toolParams ? {},
   # Testbenches, the first being the runner's default:
   # { name, hdl, top, instance ? "<top>_0", time ? "-all" }. name for
   # --testbench, hdl as above, top its top module, instance the design's
@@ -167,6 +177,11 @@
       ]
     }}")
     cores;
+
+  # The tools' settings as a Tcl list of {TOOL {KEY:VALUE ...}}.
+  toolParamsTcl =
+    lib.concatStringsSep " " (lib.mapAttrsToList (tool: settings: "{${tool} {${toString (lib.mapAttrsToList (param "tool ${tool}") settings)}}}")
+      (knownAttrs "toolParams" ["SYNTHESIZE" "PLACEROUTE" "VERIFYTIMING" "GENERATEPROGRAMMINGDATA"] toolParams));
 
   # Names of components, MSS instances and eNVM clients: identifiers in
   # Verilog and in Libero alike.
@@ -501,6 +516,7 @@
         echo ${lib.escapeShellArg "set cores {${coresTcl}}"}
         echo ${lib.escapeShellArg "set mss {${mssTcl}}"}
         echo ${lib.escapeShellArg "set envm_clients {${envmTcl}}"}
+        echo ${lib.escapeShellArg "set tool_params {${toolParamsTcl}}"}
       } >$out/tcl/params.tcl
     '';
 

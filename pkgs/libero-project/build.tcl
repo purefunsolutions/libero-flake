@@ -305,6 +305,17 @@ if {[llength $cores] || [llength $mss]} {
 organize_constraints SYNTHESIZE {sdc}
 organize_constraints PLACEROUTE {io_pdc fp_pdc sdc}
 organize_constraints VERIFYTIMING {sdc}
+
+# The design's settings of the tools (toolParams), before any of them
+# runs: configure_tool takes each KEY:VALUE as a -params of its own.
+foreach setting $tool_params {
+    lassign $setting tool params
+    set args {}
+    foreach p $params {
+        lappend args -params $p
+    }
+    configure_tool -name $tool {*}$args
+}
 save_project
 
 if {$simulate ne ""} {
