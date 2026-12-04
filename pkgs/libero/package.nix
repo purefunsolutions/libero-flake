@@ -104,9 +104,14 @@
       ln -s /var/tmp $out/usr/tmp
       touch $out/etc/issue $out/etc/redhat-release
     '';
-    # The launch scripts set LC_ALL=en_US.UTF-8.
+    # The launch scripts set LC_ALL=en_US.UTF-8. They also set ACTEL_SW_DIR,
+    # the Designer directory, for the tools Libero starts, unless it is set
+    # already: the same value here serves what runs without Libero, as the
+    # runner's GUI simulation, whose do file runs
+    # $ACTEL_SW_DIR/bin64/bfmtovec for designs with an MSS.
     profile = ''
       export LOCALE_ARCHIVE=${glibcLocales}/lib/locale/locale-archive
+      export ACTEL_SW_DIR=${root}/Designer
     '';
     # Run the wrappers' arguments directly instead of a shell.
     runScript = "";

@@ -258,6 +258,11 @@ nix flake check --all-systems --no-update-lock-file &&
   Tcl's `exec` takes any stderr output for a failure: the simulation of a
   design with an MSS stopped at its do file's `exec bfmtovec`. Empty, they
   change none of the script's decisions.
+- The launch scripts set `ACTEL_SW_DIR`, the `Designer` directory, for the
+  tools Libero starts, unless it is set already. The FHS environment sets
+  the same, for what runs there without Libero: the runner's GUI
+  simulation of a design with an MSS sources `CM3_compile_bfm.tcl`, which
+  runs `$ACTEL_SW_DIR/bin64/bfmtovec`, and stopped there without it.
 - `nixos-modules/libero.nix`: `programs.libero` installs the package and
   sets `LM_LICENSE_FILE`, `SNPSLMD_LICENSE_FILE`,
   `SYNPLCTYD_LICENSE_FILE` and the simulators' `SALT_LICENSE_SERVER` as
