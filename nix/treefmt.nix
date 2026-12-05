@@ -53,7 +53,13 @@
         ruff-check.enable = true;
         ruff-format.enable = true;
         shellcheck.enable = true;
-        shfmt.enable = true;
+        # treefmt-nix stopped passing shfmt -i 2 -s by default
+        # (numtide/treefmt-nix#561); the scripts are formatted with them.
+        shfmt = {
+          enable = true;
+          indent_size = 2;
+          simplify = true;
+        };
         yamlfmt.enable = true;
       };
 
