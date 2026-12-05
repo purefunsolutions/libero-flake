@@ -643,11 +643,7 @@ and 8):
   CC-BY-4.0 like the logo.
 - Every file type has a formatter in `nix/treefmt.nix`, enabled in the
   commit that adds the first file of that type; images excepted, they
-  are excluded there. Verilog's is verible. On Darwin, nixos-26.05's
-  verible doesn't build (its Bazel dependencies no longer match their
-  hash), so `nix/treefmt.nix` applies nixpkgs master's fix
-  (NixOS/nixpkgs#541557) there. Hydra doesn't build that variant, so Macs
-  compile it once. Drop the override once nixos-26.05 has the fix.
+  are excluded there. Verilog's is verible.
 - Nothing host-specific in the repository: no hostnames, MAC addresses,
   license files or absolute paths of anyone's machine.
 - Checks never depend on the login-gated Microchip downloads. CI and
