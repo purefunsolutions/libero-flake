@@ -197,9 +197,9 @@ def segments_cross(p, q, r, s):
 def contains(polygon, point):
     inside = False
     for (x0, y0), (x1, y1) in zip(polygon, polygon[1:] + polygon[:1]):
-        if (y0 > point[1]) != (y1 > point[1]):
-            if point[0] < x0 + (point[1] - y0) * (x1 - x0) / (y1 - y0):
-                inside = not inside
+        crosses = (y0 > point[1]) != (y1 > point[1])
+        if crosses and point[0] < x0 + (point[1] - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
     return inside
 
 

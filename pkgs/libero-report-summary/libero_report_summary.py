@@ -33,7 +33,7 @@ def table(text, title):
     try:
         start = lines.index(title)
     except ValueError:
-        raise ReportError("no %r table" % title) from None
+        raise ReportError(f"no {title!r} table") from None
     rows = []
     for line in lines[start + 1 :]:
         if not line.strip():
@@ -41,14 +41,14 @@ def table(text, title):
         if line.startswith("|"):
             rows.append([cell.strip() for cell in line.strip("|").split("|")])
     if len(rows) < 2:
-        raise ReportError("an empty %r table" % title)
+        raise ReportError(f"an empty {title!r} table")
     return rows[1:]
 
 
 def resources(reports):
     found = glob.glob(os.path.join(reports, "*_compile_netlist_resources.rpt"))
     if len(found) != 1:
-        raise ReportError("%d resource reports in %s" % (len(found), reports))
+        raise ReportError(f"{len(found)} resource reports in {reports}")
     with open(found[0], encoding="utf-8") as f:
         text = f.read()
     used = {row[0]: int(row[1]) for row in table(text, "Resource Usage")}
@@ -67,7 +67,7 @@ def resources(reports):
             ),
         }
     except KeyError as e:
-        raise ReportError("no %s in the Resource Usage table" % e) from None
+        raise ReportError(f"no {e} in the Resource Usage table") from None
 
 
 def timing(reports):
@@ -76,7 +76,7 @@ def timing(reports):
         with open(path, encoding="utf-8") as f:
             paths = json.load(f)["paths"]
     except OSError:
-        raise ReportError("no max_report.json in %s" % reports) from None
+        raise ReportError(f"no max_report.json in {reports}") from None
     column = {name: i for i, name in enumerate(paths["pathlist_header"])}
     setups = [row for row in paths["data"] if row[column["Check Type"]] == "Setup"]
     if not setups:
@@ -122,16 +122,11 @@ def summary(directory):
 
 def row(s):
     c = s["clocks"][s["clock"]]
-    return "| %s | %d | %d | %d | %d | %d | %g MHz | %.3f ns | %.1f MHz |" % (
-        s["design"],
-        s["4LUT"],
-        s["DFF"],
-        s["RAM1K18"],
-        s["RAM64x18"],
-        s["MACC"],
-        round(1000 / c["constraint"], 3),
-        c["slack"],
-        1000 / c["minimum period"],
+    return (
+        f"| {s['design']} | {s['4LUT']:d} | {s['DFF']:d} | {s['RAM1K18']:d}"
+        f" | {s['RAM64x18']:d} | {s['MACC']:d}"
+        f" | {round(1000 / c['constraint'], 3):g} MHz | {c['slack']:.3f} ns"
+        f" | {1000 / c['minimum period']:.1f} MHz |"
     )
 
 
@@ -146,7 +141,7 @@ def main():
     try:
         found = [summary(d) for d in args.dirs]
     except ReportError as e:
-        print("libero-report-summary: %s" % e, file=sys.stderr)
+        print(f"libero-report-summary: {e}", file=sys.stderr)
         return 1
     if args.json:
         json.dump(found, sys.stdout, indent=2, sort_keys=True)

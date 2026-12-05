@@ -29,7 +29,7 @@ def content(words, seed):
 
 def record(address, kind, payload):
     fields = bytes([len(payload), address >> 8, address & 0xFF, kind]) + payload
-    return ":%s%02X" % (fields.hex().upper(), -sum(fields) & 0xFF)
+    return f":{fields.hex().upper()}{-sum(fields) & 0xFF:02X}"
 
 
 def intel_hex(data):
