@@ -2,6 +2,16 @@ new_project -location @work@/project -name libero_project_example -project_descr
 change_vault_location -location /vault
 create_and_configure_core -core_vlnv Actel:SgCore:FCCC:2.0.201 -component_name FCCC_C0 -params {GL0_IS_USED:true GL0_OUT_0_FREQ:100 PLL_IN_FREQ:50.000 PLL_IN_SRC:OSC_50MHZ}
 generate_component -component_name FCCC_C0
+create_and_configure_core -core_vlnv Actel:SmartFusion2MSS:MSS:1.1.500 -component_name example_mss -params {}
+mss_disable_instance -component_name example_mss -instance_name MMUART_0
+mss_disable_instance -component_name example_mss -instance_name MMUART_1
+mss_enable_instance -component_name example_mss -instance_name FIC32_0
+mss_configure_instance -component_name example_mss -instance_name FIC32_0 -params {INTERFACE_MASTER:false INTERFACE_SLAVE:true}
+mss_save_instance_config -component_name example_mss -instance_name FIC32_0
+mss_configure_instance -component_name example_mss -instance_name RESET -params FAB_M3_RESET_N_USED:true
+mss_save_instance_config -component_name example_mss -instance_name RESET
+mss_configure_envm -component_name example_mss -cfg_file @work@/project/envm.cfg
+generate_component -component_name example_mss
 import_files -hdl_source @bundle@/hdl/example.v
 import_files -io_pdc @bundle@/constraints/io/example.pdc
 import_files -sdc @bundle@/constraints/timing/example.sdc
@@ -11,19 +21,53 @@ derive_constraints_sdc
 organize_tool_files -tool SYNTHESIZE -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool PLACEROUTE -file @work@/project/constraint/io/example.pdc -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool VERIFYTIMING -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
+configure_tool -name PLACEROUTE -params EFFORT_LEVEL:true
 save_project
 run_tool -name SYNTHESIZE
 run_tool -name PLACEROUTE
 run_tool -name VERIFYTIMING
 run_tool -name GENERATEPROGRAMMINGDATA
-export_bitstream_file -file_name libero_project_example -export_dir @work@/export -format {DAT STP} -trusted_facility_file 1 -trusted_facility_file_components FABRIC
-export_prog_job -job_file_name libero_project_example -export_dir @work@/export -bitstream_file_type TRUSTED_FACILITY -bitstream_file_components FABRIC
+export_bitstream_file -file_name libero_project_example -export_dir @work@/export -format {DAT STP} -trusted_facility_file 1 -trusted_facility_file_components {FABRIC ENVM}
+export_prog_job -job_file_name libero_project_example -export_dir @work@/export -bitstream_file_type TRUSTED_FACILITY -bitstream_file_components {FABRIC ENVM}
 save_project
+# envm.cfg: nvm_set_data_storage_client \
+# envm.cfg:     -client_name data \
+# envm.cfg:     -number_of_words 1 \
+# envm.cfg:     -word_size 32 \
+# envm.cfg:     -use_for_simulation 1 \
+# envm.cfg:     -content_type MEMORY_FILE \
+# envm.cfg:     -memory_file_format INTELHEX \
+# envm.cfg:     -memory_file @bundle@/envm/data.hex \
+# envm.cfg:     -base_address 256 \
+# envm.cfg:     -reprogram 1 \
+# envm.cfg:     -use_as_rom 0 \
+# envm.cfg:     -lock_address 1
+# LIBERO_UPDATE_ENVM=1
+open_project -file @work@/project/libero_project_example.prjx
+run_tool -name UPDATE_ENVM -script @work@/project/envm_update.cfg
+export_bitstream_file -file_name libero_project_example -export_dir @work@/export -format {DAT STP} -trusted_facility_file 1 -trusted_facility_file_components {FABRIC ENVM}
+export_prog_job -job_file_name libero_project_example -export_dir @work@/export -bitstream_file_type TRUSTED_FACILITY -bitstream_file_components {FABRIC ENVM}
+save_project
+# envm_update.cfg: nvm_update_storage_client \
+# envm_update.cfg:     -client_name data \
+# envm_update.cfg:     -content_type MEMORY_FILE \
+# envm_update.cfg:     -memory_file_format INTELHEX \
+# envm_update.cfg:     -memory_file @bundle@/envm/data.hex
 # LIBERO_SIMULATE=presynth LIBERO_TESTBENCH=example
 new_project -location @work@/project -name libero_project_example -project_description {} -block_mode 0 -hdl VERILOG -family SmartFusion2 -die M2S010 -package {256 VF} -speed -1 -die_voltage 1.2 -part_range COM -use_enhanced_constraint_flow 1
 change_vault_location -location /vault
 create_and_configure_core -core_vlnv Actel:SgCore:FCCC:2.0.201 -component_name FCCC_C0 -params {GL0_IS_USED:true GL0_OUT_0_FREQ:100 PLL_IN_FREQ:50.000 PLL_IN_SRC:OSC_50MHZ}
 generate_component -component_name FCCC_C0
+create_and_configure_core -core_vlnv Actel:SmartFusion2MSS:MSS:1.1.500 -component_name example_mss -params {}
+mss_disable_instance -component_name example_mss -instance_name MMUART_0
+mss_disable_instance -component_name example_mss -instance_name MMUART_1
+mss_enable_instance -component_name example_mss -instance_name FIC32_0
+mss_configure_instance -component_name example_mss -instance_name FIC32_0 -params {INTERFACE_MASTER:false INTERFACE_SLAVE:true}
+mss_save_instance_config -component_name example_mss -instance_name FIC32_0
+mss_configure_instance -component_name example_mss -instance_name RESET -params FAB_M3_RESET_N_USED:true
+mss_save_instance_config -component_name example_mss -instance_name RESET
+mss_configure_envm -component_name example_mss -cfg_file @work@/project/envm.cfg
+generate_component -component_name example_mss
 import_files -hdl_source @bundle@/hdl/example.v
 import_files -stimulus @bundle@/testbench/example/example_tb.v
 import_files -io_pdc @bundle@/constraints/io/example.pdc
@@ -34,6 +78,7 @@ derive_constraints_sdc
 organize_tool_files -tool SYNTHESIZE -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool PLACEROUTE -file @work@/project/constraint/io/example.pdc -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool VERIFYTIMING -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
+configure_tool -name PLACEROUTE -params EFFORT_LEVEL:true
 save_project
 add_profile -name mkLiberoProject -type simulation -tool {QuestaSim ME} -location /simulator/bin/vsim -batch TRUE
 set_modelsim_options -tb_module_name example_tb -tb_top_level_name dut -sim_runtime {1 ms} -dump_vcd 0 -add_vsim_options {}
@@ -41,11 +86,22 @@ organize_tool_files -tool SIM_PRESYNTH -file @work@/project/stimulus/example_tb.
 save_project
 run_tool -name SIM_PRESYNTH
 save_project
+# subsystem.bfm: # mkLiberoProject: Libero adds subsystem_init below.
 # LIBERO_SIMULATE=presynth LIBERO_TESTBENCH=other
 new_project -location @work@/project -name libero_project_example -project_description {} -block_mode 0 -hdl VERILOG -family SmartFusion2 -die M2S010 -package {256 VF} -speed -1 -die_voltage 1.2 -part_range COM -use_enhanced_constraint_flow 1
 change_vault_location -location /vault
 create_and_configure_core -core_vlnv Actel:SgCore:FCCC:2.0.201 -component_name FCCC_C0 -params {GL0_IS_USED:true GL0_OUT_0_FREQ:100 PLL_IN_FREQ:50.000 PLL_IN_SRC:OSC_50MHZ}
 generate_component -component_name FCCC_C0
+create_and_configure_core -core_vlnv Actel:SmartFusion2MSS:MSS:1.1.500 -component_name example_mss -params {}
+mss_disable_instance -component_name example_mss -instance_name MMUART_0
+mss_disable_instance -component_name example_mss -instance_name MMUART_1
+mss_enable_instance -component_name example_mss -instance_name FIC32_0
+mss_configure_instance -component_name example_mss -instance_name FIC32_0 -params {INTERFACE_MASTER:false INTERFACE_SLAVE:true}
+mss_save_instance_config -component_name example_mss -instance_name FIC32_0
+mss_configure_instance -component_name example_mss -instance_name RESET -params FAB_M3_RESET_N_USED:true
+mss_save_instance_config -component_name example_mss -instance_name RESET
+mss_configure_envm -component_name example_mss -cfg_file @work@/project/envm.cfg
+generate_component -component_name example_mss
 import_files -hdl_source @bundle@/hdl/example.v
 import_files -stimulus @bundle@/testbench/other/other_tb.v
 import_files -io_pdc @bundle@/constraints/io/example.pdc
@@ -56,6 +112,7 @@ derive_constraints_sdc
 organize_tool_files -tool SYNTHESIZE -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool PLACEROUTE -file @work@/project/constraint/io/example.pdc -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool VERIFYTIMING -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
+configure_tool -name PLACEROUTE -params EFFORT_LEVEL:true
 save_project
 add_profile -name mkLiberoProject -type simulation -tool {QuestaSim ME} -location /simulator/bin/vsim -batch TRUE
 set_modelsim_options -tb_module_name other_tb -tb_top_level_name example_0 -sim_runtime -all -dump_vcd 0 -add_vsim_options {}
@@ -63,11 +120,22 @@ organize_tool_files -tool SIM_PRESYNTH -file @work@/project/stimulus/other_tb.v 
 save_project
 run_tool -name SIM_PRESYNTH
 save_project
+# subsystem.bfm: # mkLiberoProject: Libero adds subsystem_init below.
 # LIBERO_SIMULATE=postsynth LIBERO_TESTBENCH=example LIBERO_SIMULATION_VCD=testbench
 new_project -location @work@/project -name libero_project_example -project_description {} -block_mode 0 -hdl VERILOG -family SmartFusion2 -die M2S010 -package {256 VF} -speed -1 -die_voltage 1.2 -part_range COM -use_enhanced_constraint_flow 1
 change_vault_location -location /vault
 create_and_configure_core -core_vlnv Actel:SgCore:FCCC:2.0.201 -component_name FCCC_C0 -params {GL0_IS_USED:true GL0_OUT_0_FREQ:100 PLL_IN_FREQ:50.000 PLL_IN_SRC:OSC_50MHZ}
 generate_component -component_name FCCC_C0
+create_and_configure_core -core_vlnv Actel:SmartFusion2MSS:MSS:1.1.500 -component_name example_mss -params {}
+mss_disable_instance -component_name example_mss -instance_name MMUART_0
+mss_disable_instance -component_name example_mss -instance_name MMUART_1
+mss_enable_instance -component_name example_mss -instance_name FIC32_0
+mss_configure_instance -component_name example_mss -instance_name FIC32_0 -params {INTERFACE_MASTER:false INTERFACE_SLAVE:true}
+mss_save_instance_config -component_name example_mss -instance_name FIC32_0
+mss_configure_instance -component_name example_mss -instance_name RESET -params FAB_M3_RESET_N_USED:true
+mss_save_instance_config -component_name example_mss -instance_name RESET
+mss_configure_envm -component_name example_mss -cfg_file @work@/project/envm.cfg
+generate_component -component_name example_mss
 import_files -hdl_source @bundle@/hdl/example.v
 import_files -stimulus @bundle@/testbench/example/example_tb.v
 import_files -io_pdc @bundle@/constraints/io/example.pdc
@@ -78,6 +146,7 @@ derive_constraints_sdc
 organize_tool_files -tool SYNTHESIZE -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool PLACEROUTE -file @work@/project/constraint/io/example.pdc -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool VERIFYTIMING -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
+configure_tool -name PLACEROUTE -params EFFORT_LEVEL:true
 save_project
 add_profile -name mkLiberoProject -type simulation -tool {QuestaSim ME} -location /simulator/bin/vsim -batch TRUE
 set_modelsim_options -tb_module_name example_tb -tb_top_level_name dut -sim_runtime {1 ms} -dump_vcd 0 -add_vsim_options {-do vcd.do}
@@ -87,11 +156,22 @@ run_tool -name SIM_POSTSYNTH
 save_project
 # vcd.do: vcd file example_tb.vcd
 # vcd.do: vcd add /example_tb/*
+# subsystem.bfm: # mkLiberoProject: Libero adds subsystem_init below.
 # LIBERO_SIMULATE=postlayout LIBERO_TESTBENCH=example LIBERO_SIMULATION_GUI=1 LIBERO_SIMULATION_VCD=all
 new_project -location @work@/project -name libero_project_example -project_description {} -block_mode 0 -hdl VERILOG -family SmartFusion2 -die M2S010 -package {256 VF} -speed -1 -die_voltage 1.2 -part_range COM -use_enhanced_constraint_flow 1
 change_vault_location -location /vault
 create_and_configure_core -core_vlnv Actel:SgCore:FCCC:2.0.201 -component_name FCCC_C0 -params {GL0_IS_USED:true GL0_OUT_0_FREQ:100 PLL_IN_FREQ:50.000 PLL_IN_SRC:OSC_50MHZ}
 generate_component -component_name FCCC_C0
+create_and_configure_core -core_vlnv Actel:SmartFusion2MSS:MSS:1.1.500 -component_name example_mss -params {}
+mss_disable_instance -component_name example_mss -instance_name MMUART_0
+mss_disable_instance -component_name example_mss -instance_name MMUART_1
+mss_enable_instance -component_name example_mss -instance_name FIC32_0
+mss_configure_instance -component_name example_mss -instance_name FIC32_0 -params {INTERFACE_MASTER:false INTERFACE_SLAVE:true}
+mss_save_instance_config -component_name example_mss -instance_name FIC32_0
+mss_configure_instance -component_name example_mss -instance_name RESET -params FAB_M3_RESET_N_USED:true
+mss_save_instance_config -component_name example_mss -instance_name RESET
+mss_configure_envm -component_name example_mss -cfg_file @work@/project/envm.cfg
+generate_component -component_name example_mss
 import_files -hdl_source @bundle@/hdl/example.v
 import_files -stimulus @bundle@/testbench/example/example_tb.v
 import_files -io_pdc @bundle@/constraints/io/example.pdc
@@ -102,6 +182,7 @@ derive_constraints_sdc
 organize_tool_files -tool SYNTHESIZE -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool PLACEROUTE -file @work@/project/constraint/io/example.pdc -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
 organize_tool_files -tool VERIFYTIMING -file @work@/project/constraint/example.sdc -module example::work -input_type constraint
+configure_tool -name PLACEROUTE -params EFFORT_LEVEL:true
 save_project
 add_profile -name mkLiberoProject -type simulation -tool {QuestaSim ME} -location /simulator/bin/vsim -batch TRUE
 set_modelsim_options -tb_module_name example_tb -tb_top_level_name dut -sim_runtime 0ns -dump_vcd 0 -add_vsim_options {-do vcd.do}
@@ -116,3 +197,4 @@ save_project
 # gui.do: add wave /example_tb/*
 # gui.do: run 1 ms
 # gui.do: log -r /tb/*
+# subsystem.bfm: # mkLiberoProject: Libero adds subsystem_init below.

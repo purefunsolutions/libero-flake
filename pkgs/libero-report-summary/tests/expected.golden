@@ -1,0 +1,22 @@
+| hello-fpga-mss | 136 | 74 | 0 | 0 | 0 | 50 MHz | 14.931 ns | 197.3 MHz |
+| hello-fpga-nixos-logo | 2475 | 4133 | 0 | 0 | 9 | 50 MHz | 10.367 ns | 103.8 MHz |
+[
+  {
+    "4LUT": 136,
+    "DFF": 74,
+    "MACC": 0,
+    "RAM1K18": 0,
+    "RAM64x18": 0,
+    "clock": "ccc/FCCC_C0_0/GL0",
+    "clocks": {
+      "ccc/FCCC_C0_0/GL0": {
+        "constraint": 20.0,
+        "minimum period": 5.069,
+        "slack": 14.931
+      }
+    },
+    "design": "hello-fpga-mss",
+    "interface 4LUT": 0
+  }
+]
+libero-report-summary: no max_report.json in nonesuch/reports

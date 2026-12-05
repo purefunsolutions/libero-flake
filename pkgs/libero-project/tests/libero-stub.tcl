@@ -9,13 +9,20 @@ foreach command {
     add_profile
     build_design_hierarchy
     change_vault_location
+    configure_tool
     create_and_configure_core
     derive_constraints_sdc
     export_bitstream_file
     export_prog_job
     generate_component
     import_files
+    mss_configure_envm
+    mss_configure_instance
+    mss_disable_instance
+    mss_enable_instance
+    mss_save_instance_config
     new_project
+    open_project
     organize_tool_files
     run_tool
     save_project

@@ -1,0 +1,5 @@
+project: hello_fpga_nixos_logo
+bundle: /nix/store/57c5qg6048yp8yi8ffrqr1v661hmq48v-hello-fpga-nixos-logo-libero-project-0
+libero: /nix/store/2dbixksfs7axahan5lyjdnx7rkqqfbxg-libero-2026.1/bin/libero
+date: 2026-10-20T11:24:22Z
+attempts: 1

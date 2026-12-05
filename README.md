@@ -171,6 +171,40 @@ from `libero-megavault`: the runner gives Libero a writable copy of its
 vault, and Libero derives the cores' clock constraints, so the design's
 timing constraints need not repeat them.
 
+A SmartFusion 2 design can use the MSS too, the hard microcontroller
+subsystem with the Cortex-M3, the eNVM and the eSRAM, as a component its
+HDL instantiates. `mss` names the subsystem's instances to turn off and on
+and their parameters, as Libero's Tcl export of an MSS component has them,
+and `mss.envmClients` the files that programming writes into the eNVM:
+
+```nix
+mss = {
+  name = "sf2_mss"; # the module the HDL instantiates
+  disabled = ["MMUART_0" "MMUART_1"];
+  instances.RESET.FAB_M3_RESET_N_USED = true; # a port to hold the M3 in reset
+  envmClients = [
+    {
+      name = "boot";
+      file = ./boot.hex; # Intel HEX
+      baseAddress = 256; # bytes into the eNVM, a multiple of 128
+      words = 1024; # of 32 bits
+    }
+  ];
+};
+```
+
+With eNVM clients, the programming files program the eNVM as well as the
+fabric. Libero's usual way to the MSS, the System Builder, is left out: it
+can't hold the Cortex-M3 in reset while the fabric uses the MSS.
+
+Libero's tools run with their defaults but for what `toolParams` sets,
+their `configure_tool` parameters as Libero's help names them ("Tcl
+Commands"):
+
+```nix
+toolParams.PLACEROUTE.EFFORT_LEVEL = true; # high-effort layout
+```
+
 Each bundle comes with these tests:
 
 - a dry run of its Tcl with every Libero command stubbed out, building
@@ -178,7 +212,7 @@ Each bundle comes with these tests:
 - its runner against a stub Libero;
 - for SmartFusion 2 and IGLOO 2, synthesis with Yosys' `synth_sf2`, which
   reports LUT, flip-flop and carry usage without a license. Designs with
-  IP cores skip it: Libero generates the cores' HDL.
+  IP cores or an MSS skip it: Libero generates their HDL.
 
 ### Building with Libero
 
@@ -196,6 +230,28 @@ logs to the output directory (default `./out/<design>`) only when every
 requested programming file was exported. The free license has a single
 seat: runs on one host take turns, and while the seat is in use elsewhere
 the runner retries with backoff.
+
+A design with eNVM clients gets new eNVM content without synthesis or
+place and route: keep a build's work directory with `--keep-work`, change
+nothing but the eNVM files' contents, and give the directory to the
+runner. It refuses a design that changed in anything else.
+
+```sh
+nix run .#<design> -- --keep-work    # prints the work directory
+nix run .#<design> -- --update-envm /tmp/<design>.XXXXXX -o out/<design>-update
+```
+
+`libero-report-summary` reads a build's reports and prints what it used of
+the device and its worst setup slack, a Markdown table row (`--json` for
+everything):
+
+```sh
+$ nix run .#libero-report-summary -- out/hello-fpga-mss
+| hello-fpga-mss | 136 | 74 | 0 | 0 | 0 | 50 MHz | 14.931 ns | 197.3 MHz |
+```
+
+The columns: design, 4LUT, DFF, RAM1K18, RAM64x18, MACC, clock, worst
+setup slack and the clock's fmax at that slack.
 
 ### Simulating
 
@@ -271,6 +327,14 @@ Clash module's LEDs, compared every cycle until LED1 lights at cycle
 module has other ports. `hello-fpga-blinky-pll`'s testbench is the same
 at 400 MHz, until cycle 2^28: five and a half minutes with QuestaSim,
 three with ModelSim.
+
+`hello-fpga-mss` uses the SmartFusion 2's MSS, the example of `mss`. A
+Clash AHB-Lite master in the fabric reads 256 words that the programming
+file writes into the eNVM, through the MSS's FIC_0, over and over, while
+the Cortex-M3 is held in reset. The last word is a hash of the others:
+LED1 lights once a pass checks out, LED3 if one doesn't, and LED2 blinks.
+Its testbench `chip` sees LED1 light after 46.7 us, before synthesis and
+after it.
 
 ```sh
 nix build .#hello-fpga-blinky    # Clash -> Verilog -> Libero bundle

@@ -36,3 +36,10 @@ SPDX-FileCopyrightText = [
   "Simon Frankau and Tim Cuthbertson (the NixOS logo)",
 ]
 SPDX-License-Identifier = "CC-BY-4.0"
+
+# libero-report-summary's test data: Libero's reports of this repository's
+# designs, trimmed to a few timing paths.
+[[annotations]]
+path = "pkgs/libero-report-summary/tests/**"
+SPDX-FileCopyrightText = "2026 Mika Tammi"
+SPDX-License-Identifier = "MIT"

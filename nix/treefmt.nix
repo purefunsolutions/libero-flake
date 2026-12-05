@@ -82,6 +82,7 @@
         ".gitignore"
         "LICENSES/*"
         "flake.lock"
+        "pkgs/libero-report-summary/tests/*"
       ];
     };
   };

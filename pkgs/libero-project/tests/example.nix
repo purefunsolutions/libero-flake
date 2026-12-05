@@ -3,8 +3,8 @@
 #
 # mkLiberoProject's own test project: its dry run, building and
 # simulating, is compared against example.golden. It is never built or
-# simulated with Libero, so the pin names are arbitrary and the testbench
-# checks nothing.
+# simulated with Libero, so the pin names are arbitrary, the testbench
+# checks nothing and the HDL doesn't instantiate the MSS.
 {
   mkLiberoProject,
   writeText,
@@ -48,6 +48,7 @@ mkLiberoProject {
       create_clock -name clk -period 20 [get_ports clk]
     '')
   ];
+  toolParams.PLACEROUTE.EFFORT_LEVEL = true;
   testbenches = [
     {
       name = "example";
@@ -91,5 +92,31 @@ mkLiberoProject {
       };
     }
   ];
+  # An MSS with an eNVM client of four bytes, which makes the programming
+  # files program the eNVM too.
+  mss = {
+    name = "example_mss";
+    disabled = ["MMUART_0" "MMUART_1"];
+    enabled = ["FIC32_0"];
+    instances = {
+      FIC32_0 = {
+        INTERFACE_MASTER = false;
+        INTERFACE_SLAVE = true;
+      };
+      RESET.FAB_M3_RESET_N_USED = true;
+    };
+    envmClients = [
+      {
+        name = "data";
+        file = writeText "data.hex" ''
+          :0400000001020304F2
+          :00000001FF
+        '';
+        baseAddress = 256;
+        words = 1;
+        useForSimulation = true;
+      }
+    ];
+  };
   liberoCalls = ./example.golden;
 }
