@@ -73,7 +73,38 @@ nix flake check --all-systems --no-update-lock-file &&
   `jpegtran -copy none -optimize -progressive -crop`.
 - `nix/`: flake-parts modules. `treefmt.nix` (formatters, `checks.treefmt`),
   `checks.nix` (`reuse lint`) and `nixpkgs.nix` (the `pkgs` every perSystem
-  module sees: nixpkgs plus our overlay).
+  module sees: nixpkgs plus our overlay, and fixes to nixos-26.11 that stay
+  out of `overlays.default`, whose users keep their own nixpkgs and its
+  policy):
+  - Clash 1.10 as nixpkgs' haskell-updates has it, or will; each fix
+    applies only while nixos-26.11 lacks it. `checked-literals`, which
+    `clash-prelude` needs, is unbroken (NixOS/nixpkgs#598303): nixos-26.11
+    marks it broken after a Hydra failure of an older version, so Hydra
+    builds no Clash for it. Its tests run, and so do those of
+    `clash-prelude` (NixOS/nixpkgs#598541) and `ghc-typelits-extra`
+    (NixOS/nixpkgs#598411), which nixpkgs skips: they load the package as
+    a GHC plugin from its in-place package database, nixpkgs' fix for
+    `ghc-typelits-natnormalise`. That one gets upstream's fix for a
+    compile-time loop (NixOS/nixpkgs#598403). So every package of the
+    Clash closure runs its tests; `clash-lib`, `clash-ghc` and the other
+    plugins already do in nixpkgs.
+  - `gtk2`, which nixpkgs marks for removal before 27.05 and so refuses.
+    Libero's FHS environment has it for the wxWidgets 2.8 libraries Libero
+    bundles, which only Synplify Pro's `confpro_gui` loads; QuestaSim and
+    ModelSim use no GTK at all. Once nixpkgs removes it, keep a copy of its
+    package in `pkgs/`. Hydra doesn't build marked packages, so
+    x86_64-linux compiles it.
+  - verible on macOS, built with Bazel 9: Bazel's `sandbox-exec` is
+    refused (`sandbox_apply: Operation not permitted`), and in its portable
+    `processwrapper-sandbox` the test runner's `generate-xml.sh` crashes
+    now and then. It builds there without its tests, and with nixpkgs
+    master's fix for Nix's own sandbox (NixOS/nixpkgs#592633), in 90 s;
+    cache.nixos.org has no macOS build of 26.11's verible.
+  - requireFile marks the downloads unfree, so the unfree list names the
+    installer and the daemons' tarball as well. The list is exported as
+    `lib.unfreeNames`, for users' `allowUnfreePredicate`. A version bump
+    that misses a name there fails `nix flake check`, which evaluates the
+    runners.
 - `pkgs/flake-module.nix`: our packages, `pkgs/<name>/package.nix`,
   exported as `overlays.default` and as `packages` filtered with
   `lib.meta.availableOn`. Free packages are checks, and so are all
@@ -595,9 +626,10 @@ and 8):
     row steps, one turn as at the end of a row adds them to the cleared
     values, and the second pass loads the steps: so the adders take the
     values in, with no multiplexer in front of every value. Libero on
-    variants of the design: without the clear, 2436 LUTs (the clear costs
-    39); with an asynchronous reset instead and the clear in the values'
-    next state, 2571, and 2555 without the clear.
+    variants of the design, with Clash 1.8 (2475 LUTs then): without the
+    clear, 2436 LUTs (the clear costs 39); with an asynchronous reset
+    instead and the clear in the values' next state, 2571, and 2555 without
+    the clear.
   - A register evaluates a `Vec` only to its outer constructor. `ring`
     evaluates the elements too (`foldr seq`); otherwise the simulation
     keeps hundreds of MB of unevaluated sums.
@@ -608,9 +640,9 @@ and 8):
     window once, then loops: rotation unit, RAMWR, 102,400 pixels, 614,571
     clocks a frame. LED1 lights at the first frame, LED2 toggles every 64
     frames, and SW1 starts again.
-  - Libero: 2475 LUTs (20 %), 4133 flip-flops, 9 MACCs (Synplify puts the
-    multiplications by 319 in MACCs too), 10.4 ns of setup slack at 50 MHz,
-    about four minutes. The parallel renderer this replaced, with 61 adders
+  - Libero: 2501 LUTs (21 %), 4133 flip-flops, 9 MACCs (Synplify puts the
+    multiplications by 319 in MACCs too), 10.3 ns of setup slack at 50 MHz,
+    about four minutes; with Clash 1.8, 2475 LUTs and 10.4 ns. The parallel renderer this replaced, with 61 adders
     and 54 comparators, took 5654 LUTs. Yosys, which maps no MACCs, needs
     about 9,700 LUT and carry cells (CFG and ARI1).
 - Its check `frame` (`FrameTest.hs`, plain GHC, about a minute) simulates

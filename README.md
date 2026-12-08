@@ -62,12 +62,31 @@ at a license server (see below):
 ```nix
 {lib, ...}: {
   imports = [libero-flake.nixosModules.libero];
-  nixpkgs.config.allowUnfreePredicate = pkg:
-    builtins.elem (lib.getName pkg) ["libero" "libero-unwrapped"];
+  nixpkgs.config = {
+    allowUnfreePredicate = pkg:
+      builtins.elem (lib.getName pkg) [
+        "libero"
+        "libero-unwrapped"
+        "libero_soc_2026.1_offline_lin.zip"
+      ];
+    # nixpkgs marks gtk2 for removal; the FHS environment needs it.
+    problems.handlers."gtk+".broken = "ignore";
+  };
   programs.libero = {
     enable = true;
     licenseServer = "1702@licenses.example.org";
   };
+}
+```
+
+`libero-flake.lib.unfreeNames` lists all of this flake's unfree packages
+and the downloads they are built from, so a predicate built on it needs no
+change when their versions do:
+
+```nix
+{lib, ...}: {
+  nixpkgs.config.allowUnfreePredicate = pkg:
+    builtins.elem (lib.getName pkg) libero-flake.lib.unfreeNames;
 }
 ```
 
@@ -119,7 +138,10 @@ physical x86_64 machine (VMs are not supported).
 {config, lib, ...}: {
   imports = [libero-flake.nixosModules.libero-license];
   nixpkgs.config.allowUnfreePredicate = pkg:
-    lib.getName pkg == "libero-license-daemons";
+    builtins.elem (lib.getName pkg) [
+      "libero-license-daemons"
+      "Linux_Licensing_Daemon_11.19.6.0_64-bit.tar.gz"
+    ];
   services.libero-license = {
     enable = true;
     licenseFile = "/etc/nixos/libero-license.dat";
@@ -369,7 +391,7 @@ coarse angle's from a small table by the rest. The logo turns clockwise by
 A pixel takes six clocks on the bus, and the renderer handles one lambda
 a clock. Each function's values for the six lambdas sit in a ring that
 turns past a single adder, so eleven adders step all 61 functions. The
-design takes 2,475 of the SmartFusion 2's 12,084 LUTs.
+design takes 2,501 of the SmartFusion 2's 12,084 LUTs.
 
 The frame rate comes from the panel's bus:
 
