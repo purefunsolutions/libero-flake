@@ -101,7 +101,10 @@ nix flake check --all-systems --no-update-lock-file &&
     master's fix for Nix's own sandbox (NixOS/nixpkgs#592633), in 90 s;
     cache.nixos.org has no macOS build of 26.11's verible.
   - requireFile marks the downloads unfree, so the unfree list names the
-    installer and the daemons' tarball as well.
+    installer and the daemons' tarball as well. The list is exported as
+    `lib.unfreeNames`, for users' `allowUnfreePredicate`. A version bump
+    that misses a name there fails `nix flake check`, which evaluates the
+    runners.
 - `pkgs/flake-module.nix`: our packages, `pkgs/<name>/package.nix`,
   exported as `overlays.default` and as `packages` filtered with
   `lib.meta.availableOn`. Free packages are checks, and so are all

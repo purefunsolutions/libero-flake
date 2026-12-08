@@ -3,12 +3,27 @@
 #
 # The package set every perSystem module sees as `pkgs`: nixpkgs with this
 # flake's overlay and the fixes below, and the Microchip packages and
-# downloads allowed although unfree.
+# downloads allowed although unfree. The names of those are lib.unfreeNames,
+# for users' allowUnfreePredicate too.
 {
   inputs,
   self,
   ...
 }: let
+  # Our unfree packages, and the downloads they're built from: requireFile
+  # marks those unfree too. A version bump that misses a name here fails
+  # `nix flake check`, which evaluates the runners.
+  unfreeNames = [
+    "libero"
+    "libero-unwrapped"
+    "libero-license-daemons"
+    "libero-megavault"
+    "libero-modelsim"
+    "libero-questasim"
+    "libero_soc_2026.1_offline_lin.zip"
+    "Linux_Licensing_Daemon_11.19.6.0_64-bit.tar.gz"
+  ];
+
   # Fixes to nixpkgs for this flake's own packages and checks. Not part of
   # overlays.default: the NixOS modules use the user's nixpkgs and its
   # policy.
@@ -100,6 +115,8 @@
       };
   };
 in {
+  flake.lib = {inherit unfreeNames;};
+
   perSystem = {system, ...}: {
     _module.args.pkgs = import inputs.nixpkgs {
       inherit system;
@@ -108,17 +125,7 @@ in {
         nixpkgsFixes
       ];
       config.allowUnfreePredicate = pkg:
-        builtins.elem (inputs.nixpkgs.lib.getName pkg) [
-          "libero"
-          "libero-unwrapped"
-          "libero-license-daemons"
-          "libero-megavault"
-          "libero-modelsim"
-          "libero-questasim"
-          # requireFile marks the downloads themselves unfree.
-          "libero_soc_2026.1_offline_lin.zip"
-          "Linux_Licensing_Daemon_11.19.6.0_64-bit.tar.gz"
-        ];
+        builtins.elem (inputs.nixpkgs.lib.getName pkg) unfreeNames;
     };
   };
 }

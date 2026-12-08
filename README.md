@@ -79,6 +79,17 @@ at a license server (see below):
 }
 ```
 
+`libero-flake.lib.unfreeNames` lists all of this flake's unfree packages
+and the downloads they are built from, so a predicate built on it needs no
+change when their versions do:
+
+```nix
+{lib, ...}: {
+  nixpkgs.config.allowUnfreePredicate = pkg:
+    builtins.elem (lib.getName pkg) libero-flake.lib.unfreeNames;
+}
+```
+
 Flakes that use this one can fetch the installer from elsewhere, for
 example from a private mirror (see the license daemons below). It is the
 `installer` argument of `libero.unwrapped` and of every other package
