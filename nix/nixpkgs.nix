@@ -50,32 +50,53 @@
         }
       else prev.verible;
 
-    # Clash 1.10's clash-prelude needs checked-literals, which nixos-26.11
-    # still marks broken after a Hydra failure of an older version. Its
-    # tests load it as a GHC plugin and need the in-place package database,
-    # the same fix nixpkgs has for ghc-typelits-natnormalise. Only while
-    # nixpkgs still marks it broken.
+    # Clash 1.10 as nixpkgs' haskell-updates has it, or will:
+    # - checked-literals, which clash-prelude needs, unbroken
+    #   (NixOS/nixpkgs#598303). nixos-26.11 still marks it broken, after a
+    #   Hydra failure of an older version.
+    # - The tests of checked-literals, clash-prelude (NixOS/nixpkgs#598541)
+    #   and ghc-typelits-extra (NixOS/nixpkgs#598411), which nixpkgs skips:
+    #   they load the package as a GHC plugin from its in-place package
+    #   database, nixpkgs' fix for ghc-typelits-natnormalise.
+    # - Upstream's fix for a compile-time loop in ghc-typelits-natnormalise
+    #   (NixOS/nixpkgs#598403).
+    # Each applies only while nixpkgs lacks it.
     haskell =
       prev.haskell
       // {
         packageOverrides =
           final.lib.composeExtensions
           (prev.haskell.packageOverrides or (_: _: {}))
-          (_: hprev: {
-            checked-literals =
-              if hprev.checked-literals.meta.broken or false
-              then
-                final.haskell.lib.compose.overrideCabal (drv: {
-                  broken = false;
-                  preCheck =
-                    (drv.preCheck or "")
-                    + ''
-                      export NIX_GHC_PACKAGE_PATH_FOR_TEST=$PWD/dist/package.conf.inplace/:$packageConfDir:
-                    '';
-                })
-                hprev.checked-literals
-              else hprev.checked-literals;
-          });
+          (_: hprev: let
+            inherit (final.haskell.lib.compose) appendPatch overrideCabal;
+            withTests = overrideCabal (drv: {
+              broken = false;
+              doCheck = true;
+              preCheck =
+                (drv.preCheck or "")
+                + ''
+                  export NIX_GHC_PACKAGE_PATH_FOR_TEST=$PWD/dist/package.conf.inplace/:$packageConfDir:
+                '';
+            });
+            untested = drv: drv.meta.broken or false || !drv.doCheck;
+            loopFix = final.fetchpatch {
+              url = "https://github.com/clash-lang/ghc-typelits-natnormalise/commit/3564bafcf9265ed8b4b41a5ea46cf1b0a126d13a.patch";
+              hash = "sha256-5BDh1ri2eNSmnrzhUgMifiaMzzACyaMvIBc6fJ9UuzY=";
+            };
+            natnormalise = hprev.ghc-typelits-natnormalise;
+          in
+            final.lib.genAttrs ["checked-literals" "clash-prelude" "ghc-typelits-extra"] (
+              name:
+                if untested hprev.${name}
+                then withTests hprev.${name}
+                else hprev.${name}
+            )
+            // {
+              ghc-typelits-natnormalise =
+                if builtins.elem loopFix.name (map (p: p.name or "") (natnormalise.patches or []))
+                then natnormalise
+                else appendPatch loopFix natnormalise;
+            });
       };
   };
 in {

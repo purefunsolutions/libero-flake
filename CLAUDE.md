@@ -76,13 +76,18 @@ nix flake check --all-systems --no-update-lock-file &&
   module sees: nixpkgs plus our overlay, and fixes to nixos-26.11 that stay
   out of `overlays.default`, whose users keep their own nixpkgs and its
   policy):
-  - `checked-literals`, which Clash 1.10's `clash-prelude` needs: nixpkgs
-    still marks it broken, after a Hydra failure of an older version, so
-    Hydra builds no Clash. Its tests load it as a GHC plugin and need the
-    in-place package database, nixpkgs' own fix for
-    `ghc-typelits-natnormalise`; the 240 tests take half an hour on a Mac.
-    Only while nixpkgs marks it broken; drop it once nixos-26.11 has the
-    fix.
+  - Clash 1.10 as nixpkgs' haskell-updates has it, or will; each fix
+    applies only while nixos-26.11 lacks it. `checked-literals`, which
+    `clash-prelude` needs, is unbroken (NixOS/nixpkgs#598303): nixos-26.11
+    marks it broken after a Hydra failure of an older version, so Hydra
+    builds no Clash for it. Its tests run, and so do those of
+    `clash-prelude` (NixOS/nixpkgs#598541) and `ghc-typelits-extra`
+    (NixOS/nixpkgs#598411), which nixpkgs skips: they load the package as
+    a GHC plugin from its in-place package database, nixpkgs' fix for
+    `ghc-typelits-natnormalise`. That one gets upstream's fix for a
+    compile-time loop (NixOS/nixpkgs#598403). So every package of the
+    Clash closure runs its tests; `clash-lib`, `clash-ghc` and the other
+    plugins already do in nixpkgs.
   - `gtk2`, which nixpkgs marks for removal before 27.05 and so refuses.
     Libero's FHS environment has it for the wxWidgets 2.8 libraries Libero
     bundles, which only Synplify Pro's `confpro_gui` loads; QuestaSim and
