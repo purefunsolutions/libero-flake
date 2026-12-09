@@ -45,11 +45,13 @@ nix flake check --all-systems --no-update-lock-file &&
     the designs' runners. It fetches the downloads with Nix's built-in
     fetcher, which reads the mirror's credentials from Nix's netrc file,
     into the store paths `requireFile` expects; the packages build as they
-    are. One at a time, they need about 70 GB of disk at the most. They
-    stay out of the runners' binary cache both ways (no post-build hook,
-    cache.nixos.org as the only substituter): nothing built from
-    Microchip's files may be redistributed, and an Attic server on a 4 GB
-    VM ran out of memory serving the 19 GB installer.
+    are. One at a time, they need about 70 GB of disk at the most. Nothing
+    it builds goes into the runners' binary cache (no post-build hook): its
+    paths of tens of GB are too big for it, and an Attic server on a 4 GB VM
+    ran out of memory serving the 19 GB installer. It substitutes from that
+    cache, though, which holds only what the other jobs push: the Clash
+    closure `checks` builds for the designs, which cache.nixos.org doesn't
+    have (see `nixpkgs.nix`'s fixes), so the job doesn't compile it again.
   - `publish-github`, on master once those passed, pushes master to
     `github.com/purefunsolutions/libero-flake` with the deploy key in the
     masked, protected variable `GITHUB_DEPLOY_KEY_B64`.

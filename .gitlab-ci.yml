@@ -30,12 +30,9 @@ microchip:
   rules:
     - if: $MICROCHIP_MIRROR && $CI_COMMIT_BRANCH
   script:
-    # Microchip's files and what is built from them stay out of the
-    # runners' binary cache both ways: no post-build hook pushes them there,
-    # and nothing is substituted from it. They may not be redistributed, and
-    # paths of 20 GB are quicker to build again than to move through a
-    # cache: Libero unpacks in minutes.
-    - nix_build() { nix build --no-link -L --option post-build-hook "" --option substituters https://cache.nixos.org/ "$@"; }
+    # No post-build hook: Microchip's packages, tens of GB each, are too big
+    # for the runners' cache. Substituting from it is fine.
+    - nix_build() { nix build --no-link -L --option post-build-hook "" "$@"; }
     - |
       for src in libero.unwrapped.src libero-license-daemons.src; do
         name=$(nix eval --raw ".#$src.name")
