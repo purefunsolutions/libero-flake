@@ -7,26 +7,32 @@
 stages:
   - ci
   - publish
-# Every system evaluated, x86_64-linux's checks built; aarch64-darwin's in
-# their own job, aarch64-linux's before every commit (CLAUDE.md).
+# Every system evaluated, x86_64-linux's checks built; the other systems'
+# in their own jobs below.
 checks:
   stage: ci
   interruptible: true
   script:
     - nix flake check --all-systems --no-update-lock-file -L
-# aarch64-darwin's checks, packages, dev shell and formatter, on the runners'
-# macOS builder; the lists come from the flake, so new outputs are covered.
-aarch64-darwin:
+# A system's checks, packages, dev shell and formatter, on the runners'
+# builder for it; the lists come from the flake, so new outputs are covered.
+.system:
   stage: ci
   interruptible: true
   timeout: 3h
-  variables:
-    SYSTEM: aarch64-darwin
   script:
     - |
       checks=$(nix eval --raw ".#checks.$SYSTEM" --apply "cs: toString (map (n: \".#checks.$SYSTEM.\" + n) (builtins.attrNames cs))")
       packages=$(nix eval --raw ".#packages.$SYSTEM" --apply "ps: toString (map (n: \".#packages.$SYSTEM.\" + n) (builtins.attrNames ps))")
       nix build --no-link -L $checks $packages ".#devShells.$SYSTEM.default" ".#formatter.$SYSTEM"
+aarch64-darwin:
+  extends: .system
+  variables:
+    SYSTEM: aarch64-darwin
+aarch64-linux:
+  extends: .system
+  variables:
+    SYSTEM: aarch64-linux
 # The Microchip packages, which no check builds, and what needs them: the
 # designs' runners. MICROCHIP_MIRROR is a CI variable with the base URL of
 # a private mirror holding Microchip's downloads under their original file
