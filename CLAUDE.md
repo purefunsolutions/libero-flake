@@ -40,6 +40,10 @@ nix flake check --all-systems --no-update-lock-file &&
   aarch64-darwin.
 - `.gitlab-ci.yml`: GitLab CI on x86_64-linux runners.
   - `checks` runs `nix flake check --all-systems`.
+  - `aarch64-darwin` builds that system's checks, packages, dev shell and
+    formatter on the macOS builder attached to the runners, from lists the
+    flake gives. What it builds goes into the runners' cache, which Macs
+    substitute from.
   - `microchip`, when the CI variable `MICROCHIP_MIRROR` names a private
     mirror of Microchip's downloads, builds the Microchip packages and
     the designs' runners. It fetches the downloads with Nix's built-in
