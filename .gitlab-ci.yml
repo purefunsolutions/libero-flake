@@ -30,12 +30,12 @@ microchip:
   rules:
     - if: $MICROCHIP_MIRROR && $CI_COMMIT_BRANCH
   script:
-    # Microchip's files and what is built from them stay out of the
-    # runners' binary cache both ways: no post-build hook pushes them there,
-    # and nothing is substituted from it. They may not be redistributed, and
-    # paths of 20 GB are quicker to build again than to move through a
-    # cache: Libero unpacks in minutes.
-    - nix_build() { nix build --no-link -L --option post-build-hook "" --option substituters https://cache.nixos.org/ "$@"; }
+    # No post-build hook: Microchip's packages, tens of GB each, are too big
+    # for the runners' cache. Substituting from it is fine.
+    - nix_build() { nix build --no-link -L --option post-build-hook "" "$@"; }
+    # First the free packages, in one parallel build whose post-build hook
+    # pushes them to the cache: the designs' bundles (Clash) and gtk2.
+    - nix build --no-link -L .#checks.x86_64-linux.gtk2 .#hello-fpga-blinky .#hello-fpga-blinky-pll .#hello-fpga-mss .#hello-fpga-nixos-logo .#flash-hello-fpga
     - |
       for src in libero.unwrapped.src libero-license-daemons.src; do
         name=$(nix eval --raw ".#$src.name")
@@ -51,8 +51,8 @@ microchip:
     - nix_build '.#libero-megavault^*'
     - nix_build .#libero-questasim
     - nix_build .#libero-modelsim
-    # The designs' runners (nix run .#<design>) and the kit's flash script.
-    - nix_build .#hello-fpga-blinky.runner .#hello-fpga-blinky-pll.runner .#hello-fpga-mss.runner .#hello-fpga-nixos-logo.runner .#flash-hello-fpga
+    # The designs' runners (nix run .#<design>).
+    - nix_build .#hello-fpga-blinky.runner .#hello-fpga-blinky-pll.runner .#hello-fpga-mss.runner .#hello-fpga-nixos-logo.runner
 # Pushes master to the public GitHub repository, in the publish stage, so
 # only after the ci stage passed: a broken master never reaches GitHub.
 #
