@@ -117,7 +117,12 @@
 in {
   flake.lib = {inherit unfreeNames;};
 
-  perSystem = {system, ...}: {
+  perSystem = {
+    system,
+    pkgs,
+    lib,
+    ...
+  }: {
     _module.args.pkgs = import inputs.nixpkgs {
       inherit system;
       overlays = [
@@ -126,6 +131,12 @@ in {
       ];
       config.allowUnfreePredicate = pkg:
         builtins.elem (inputs.nixpkgs.lib.getName pkg) unfreeNames;
+    };
+
+    # Hydra builds no gtk2 while nixpkgs marks it broken; as a check it
+    # reaches the runners' cache, for the microchip job.
+    checks = lib.optionalAttrs (lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.libero) {
+      inherit (pkgs) gtk2;
     };
   };
 }

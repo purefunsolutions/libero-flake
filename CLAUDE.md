@@ -49,9 +49,11 @@ nix flake check --all-systems --no-update-lock-file &&
     it builds goes into the runners' binary cache (no post-build hook): its
     paths of tens of GB are too big for it, and an Attic server on a 4 GB VM
     ran out of memory serving the 19 GB installer. It substitutes from that
-    cache, though, which holds only what the other jobs push: the Clash
-    closure `checks` builds for the designs, which cache.nixos.org doesn't
-    have (see `nixpkgs.nix`'s fixes), so the job doesn't compile it again.
+    cache, though. Before the Microchip packages it builds the free ones it
+    needs in one parallel build that does push to the cache: the designs'
+    bundles with their Clash closure, `flash-hello-fpga`, and gtk2 (as
+    `checks.gtk2`). cache.nixos.org has neither Clash nor gtk2 for us (see
+    `nixpkgs.nix`'s fixes), so the next run downloads them.
   - `publish-github`, on master once those passed, pushes master to
     `github.com/purefunsolutions/libero-flake` with the deploy key in the
     masked, protected variable `GITHUB_DEPLOY_KEY_B64`.
@@ -94,8 +96,9 @@ nix flake check --all-systems --no-update-lock-file &&
     Libero's FHS environment has it for the wxWidgets 2.8 libraries Libero
     bundles, which only Synplify Pro's `confpro_gui` loads; QuestaSim and
     ModelSim use no GTK at all. Once nixpkgs removes it, keep a copy of its
-    package in `pkgs/`. Hydra doesn't build marked packages, so
-    x86_64-linux compiles it.
+    package in `pkgs/`. Hydra doesn't build marked packages, so on
+    x86_64-linux it is a check, `checks.gtk2`, and thereby in the runners'
+    cache.
   - verible on macOS, built with Bazel 9: Bazel's `sandbox-exec` is
     refused (`sandbox_apply: Operation not permitted`), and in its portable
     `processwrapper-sandbox` the test runner's `generate-xml.sh` crashes
